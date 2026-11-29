@@ -272,6 +272,7 @@ export const AgentMemoryPage: React.FC = () => {
             </div>
             <div className="grid gap-3 md:grid-cols-[1fr_auto]">
               <Select 
+                aria-label={t("memory.filter.projectLabel")}
                 value={filterProjectId} 
                 onChange={(value) => setFilterProjectId(value)}
                 placeholder={t("memory.filter.projectPlaceholder")}
