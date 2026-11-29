@@ -83,11 +83,19 @@ describe("Settings agent visibility Selects", () => {
     );
     fireEvent.click(screen.getByRole("tab", { name: "settings.myAgents" }));
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: /^settings\.visibility/ })).toHaveLength(2),
+      expect(screen.getAllByRole("button", { name: /^settings\.visibility, / })).toHaveLength(2),
     );
 
-    const first = await expectSelectNamed(/^settings\.visibility/, 0);
-    const second = await expectSelectNamed(/^settings\.visibility/, 1);
+    // Each trigger carries its own agent's name and value; the listbox is
+    // named by the field alone.
+    const first = await expectSelectNamed(
+      "settings.visibility, Alpha, settings.visibility.private",
+      "settings.visibility",
+    );
+    const second = await expectSelectNamed(
+      "settings.visibility, Beta, settings.visibility.private",
+      "settings.visibility",
+    );
     expect(first.id).toBeTruthy();
     expect(second.id).toBeTruthy();
     expect(first.id).not.toBe(second.id);
@@ -120,8 +128,17 @@ describe("CreateTaskForm Selects without a label element", () => {
         onClose={vi.fn()}
       />,
     );
-    await expectSelectNamed("projects.task.field.priority");
-    await expectSelectNamed("projects.task.field.assignee");
-    await expectSelectNamed("projects.task.field.reviewer");
+    await expectSelectNamed(
+      "projects.task.field.priority, projects.priority.medium",
+      "projects.task.field.priority",
+    );
+    await expectSelectNamed(
+      "projects.task.field.assignee, Alice (@alice)",
+      "projects.task.field.assignee",
+    );
+    await expectSelectNamed(
+      "projects.task.field.reviewer, projects.task.noReviewer",
+      "projects.task.field.reviewer",
+    );
   });
 });

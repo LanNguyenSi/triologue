@@ -839,13 +839,14 @@ export const PluginWorkspacePage: React.FC = () => {
                 <div className="grid gap-3 mt-2 lg:grid-cols-2">
                   <div>
                     <label
-                      htmlFor="plugin-screening-project"
+                      id="plugin-screening-project-label" htmlFor="plugin-screening-project"
                       className={`mb-1 block text-xs ${isDark ? "text-gray-300" : "text-gray-700"}`}
                     >
                       {t("plugins.screening.project")}
                     </label>
                     <Select
                       id="plugin-screening-project"
+                      labelledBy="plugin-screening-project-label"
                       value={projectId}
                       onChange={(value) => handleProjectChange(value)}
                       disabled={loadingProjects || projects.length === 0}

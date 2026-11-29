@@ -1036,6 +1036,8 @@ export const SettingsPage: React.FC = () => {
                         </label>
                         <Select
                           id={`agent-visibility-${agent.id}`}
+                          aria-label={t("settings.visibility")}
+                          context={agent.name}
                           value={agent.visibility || "private"}
                           onChange={async (value) => {
                             try {

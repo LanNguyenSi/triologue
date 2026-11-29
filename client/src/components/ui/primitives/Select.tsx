@@ -17,8 +17,21 @@ export interface SelectProps {
   disabled?: boolean;
   className?: string;
   id?: string;
-  /** Names the trigger (and through it the listbox) when no <label for> exists. */
+  /**
+   * Field name for a Select that has no label element with an id. The trigger
+   * is named "<aria-label>, <context>, <selected label or placeholder>", the
+   * open listbox by the field alone.
+   */
   "aria-label"?: string;
+  /** Row identity (for example an entry title) added to the trigger name when `aria-label` is given. */
+  context?: string;
+  /**
+   * Id of the <label> element that names the field. The trigger is named by
+   * that label plus its own selected label or placeholder, the open listbox
+   * by the label alone. Keep `htmlFor` on the label so clicking it focuses
+   * the trigger.
+   */
+  labelledBy?: string;
 }
 
 export const Select: React.FC<SelectProps> = ({
@@ -30,11 +43,14 @@ export const Select: React.FC<SelectProps> = ({
   className = "",
   id,
   "aria-label": ariaLabel,
+  context,
+  labelledBy,
 }) => {
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const generatedId = useId();
   const triggerId = id ?? generatedId;
+  const valueId = useId();
   const [isOpen, setIsOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -142,11 +158,18 @@ export const Select: React.FC<SelectProps> = ({
             ? "border-gray-600/80 bg-gray-800/60 text-white"
             : "border-gray-200/60 bg-white text-gray-900 shadow-subtle"
         } ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
-        aria-label={ariaLabel}
+        aria-labelledby={labelledBy ? `${labelledBy} ${valueId}` : undefined}
+        aria-label={
+          !labelledBy && ariaLabel
+            ? [ariaLabel, context, selectedOption ? selectedOption.label : placeholder]
+                .filter(Boolean)
+                .join(", ")
+            : undefined
+        }
         aria-haspopup="listbox"
         aria-expanded={isOpen}
       >
-        <span className="block truncate">
+        <span id={valueId} className="block truncate">
           {selectedOption ? selectedOption.label : placeholder}
         </span>
         <ChevronUpDownIcon
@@ -168,7 +191,10 @@ export const Select: React.FC<SelectProps> = ({
                 : "border-gray-200/60 bg-white shadow-elevated"
             }`}
             role="listbox"
-            aria-labelledby={triggerId}
+            aria-labelledby={
+              labelledBy ? labelledBy : ariaLabel ? undefined : triggerId
+            }
+            aria-label={!labelledBy ? ariaLabel : undefined}
             ref={listboxRef}
           >
             {options.length === 0 ? (

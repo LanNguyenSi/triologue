@@ -52,7 +52,7 @@ Other read paths are consistent with the filtering side: room list `lastMessage`
 
 `Task.status` is a plain `String @default("todo")` with values documented only in a schema comment: `todo | in_progress | in_review | done | blocked` (`schema.prisma:442`). The batched room-detail endpoint filters linked-project open tasks with `where: { status: { not: 'done' } }` (`rooms.ts:251#"not: 'done'"`, inside the `wantProject` query at `rooms.ts:245-263`, surfaced as `project.openTasks` at `rooms.ts:393-399`). Until PR #184 (commit `8f23e23`, 2026-07-13) this line read `not: 'DONE'` (uppercase), which never matched any stored row, so the openTasks list never excluded done tasks. The fix is a one-line literal change, regression-pinned by `server/src/__tests__/rooms-project-openTasks.test.ts`. Treat agent-tasks `19e744b4` as closed for this call site -- do not reopen it or re-"fix" this line to uppercase.
 
-Correct call sites for comparison: `server/src/routes/batch.ts:130`, `:149`, `:534` all use `{ not: 'done' }`; the client milestone editor uses `"done"` (`client/src/pages/ProjectEditPage.tsx:644`).
+Correct call sites for comparison: `server/src/routes/batch.ts:130`, `:149`, `:534` all use `{ not: 'done' }`; the client milestone editor uses `"done"` (`client/src/pages/ProjectEditPage.tsx:647`).
 
 ## Structural root cause: no shared status-constants module
 

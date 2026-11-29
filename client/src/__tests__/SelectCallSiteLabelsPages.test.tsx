@@ -113,7 +113,7 @@ describe("Select call sites named by their field", () => {
         <SecretCreatePage />
       </MemoryRouter>,
     );
-    await expectSelectNamed("secrets.field.project");
+    await expectSelectNamed("secrets.field.project secrets.noProject", "secrets.field.project");
   });
 
   it("secret edit page: project", async () => {
@@ -124,7 +124,7 @@ describe("Select call sites named by their field", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await expectSelectNamed("secrets.field.project");
+    await expectSelectNamed("secrets.field.project Project One", "secrets.field.project");
   });
 
   it("project edit page: status, and one distinct milestone status per entry", async () => {
@@ -135,14 +135,22 @@ describe("Select call sites named by their field", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await expectSelectNamed("projects.detail.status");
+    await expectSelectNamed("projects.detail.status projects.status.active", "projects.detail.status");
     await waitFor(() =>
       expect(
-        screen.getAllByRole("button", { name: "projects.context.milestones.status" }),
+        screen.getAllByRole("button", { name: /^projects\.context\.milestones\.status, / }),
       ).toHaveLength(2),
     );
-    const first = await expectSelectNamed("projects.context.milestones.status", 0);
-    const second = await expectSelectNamed("projects.context.milestones.status", 1);
+    // The row identity (the milestone title) and the value are part of the
+    // trigger name; the listbox is named by the field alone.
+    const first = await expectSelectNamed(
+      "projects.context.milestones.status, Alpha, projects.context.milestones.status.planned",
+      "projects.context.milestones.status",
+    );
+    const second = await expectSelectNamed(
+      "projects.context.milestones.status, Beta, projects.context.milestones.status.done",
+      "projects.context.milestones.status",
+    );
     expect(first.id).toBeTruthy();
     expect(second.id).toBeTruthy();
     expect(first.id).not.toBe(second.id);
@@ -159,7 +167,10 @@ describe("Select call sites named by their field", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await expectSelectNamed("projectActivity.filter.label");
+    await expectSelectNamed(
+      "projectActivity.filter.label, projectActivity.filter.allActions",
+      "projectActivity.filter.label",
+    );
   });
 
   it("agent config page: message frequency, proactivity and language", async () => {
@@ -173,9 +184,18 @@ describe("Select call sites named by their field", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await expectSelectNamed("agentConfig.field.messageFrequency");
-    await expectSelectNamed("agentConfig.field.proactivity");
-    await expectSelectNamed("agentConfig.field.language");
+    await expectSelectNamed(
+      "agentConfig.field.messageFrequency agentConfig.option.frequencyMedium",
+      "agentConfig.field.messageFrequency",
+    );
+    await expectSelectNamed(
+      "agentConfig.field.proactivity agentConfig.option.reactive",
+      "agentConfig.field.proactivity",
+    );
+    await expectSelectNamed(
+      "agentConfig.field.language agentConfig.option.languageDe",
+      "agentConfig.field.language",
+    );
   });
 
   it("plugin workspace page: the screening project", async () => {
@@ -186,6 +206,9 @@ describe("Select call sites named by their field", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await expectSelectNamed("plugins.screening.project");
+    await expectSelectNamed(
+      "plugins.screening.project plugins.screening.projectSelectPlaceholder",
+      "plugins.screening.project",
+    );
   });
 });

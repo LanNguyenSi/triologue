@@ -67,13 +67,13 @@ describe("agent memory Select call sites", () => {
         <AgentMemoryCreatePage />
       </MemoryRouter>,
     );
-    await expectSelectNamed("memory.create.scope");
+    await expectSelectNamed("memory.create.scope memory.scope.global", "memory.create.scope");
     // The project Select is disabled until the scope is "project".
-    const scopeTrigger = await screen.findByRole("button", { name: "memory.create.scope" });
+    const scopeTrigger = await screen.findByRole("button", { name: "memory.create.scope memory.scope.global" });
     fireEvent.click(scopeTrigger);
     fireEvent.click(await screen.findByRole("option", { name: "memory.scope.project" }));
-    await expectSelectNamed(/^memory\.create\.project/);
-    await expectSelectNamed("memory.create.type");
+    await expectSelectNamed("memory.create.project* memory.filter.projectPlaceholder", "memory.create.project*");
+    await expectSelectNamed("memory.create.type memory.type.core.note", "memory.create.type");
   });
 
   it("create page: the risk severity Select is named by its label", async () => {
@@ -83,10 +83,10 @@ describe("agent memory Select call sites", () => {
       </MemoryRouter>,
     );
     // Switch the type to risk through the type Select.
-    const typeTrigger = await screen.findByRole("button", { name: "memory.create.type" });
+    const typeTrigger = await screen.findByRole("button", { name: "memory.create.type memory.type.core.note" });
     fireEvent.click(typeTrigger);
     fireEvent.click(await screen.findByRole("option", { name: "memory.type.risk" }));
-    await expectSelectNamed(/^memory\.fields\.severity/);
+    await expectSelectNamed(/^memory\.fields\.severity \* /, /^memory\.fields\.severity \*$/);
   });
 
   it("edit page: type and the risk severity Select are named by their labels", async () => {
@@ -98,8 +98,8 @@ describe("agent memory Select call sites", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByRole("button", { name: /^memory\.fields\.severity/ })).toBeTruthy());
-    await expectSelectNamed("memory.create.type");
-    await expectSelectNamed(/^memory\.fields\.severity/);
+    await expectSelectNamed("memory.create.type memory.type.risk", "memory.create.type");
+    await expectSelectNamed("memory.fields.severity * High", /^memory\.fields\.severity \*$/);
   });
 
   it("list page: the project filter is named by its aria-label", async () => {
@@ -108,6 +108,9 @@ describe("agent memory Select call sites", () => {
         <AgentMemoryPage />
       </MemoryRouter>,
     );
-    await expectSelectNamed("memory.filter.projectLabel");
+    await expectSelectNamed(
+      "memory.filter.projectLabel, memory.filter.projectPlaceholder",
+      "memory.filter.projectLabel",
+    );
   });
 });

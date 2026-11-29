@@ -205,13 +205,14 @@ export const AgentConfigPage: React.FC = () => {
           <div className="space-y-4">
             <div>
               <label
-                htmlFor="agent-config-message-frequency"
+                id="agent-config-message-frequency-label" htmlFor="agent-config-message-frequency"
                 className={`block text-sm font-medium mb-1.5 ${isDark ? "text-gray-300" : "text-gray-700"}`}
               >
                 {t("agentConfig.field.messageFrequency")}
               </label>
               <Select
                 id="agent-config-message-frequency"
+                labelledBy="agent-config-message-frequency-label"
                 value={config.messageFrequency}
                 onChange={(val) =>
                   updateField(
@@ -228,13 +229,14 @@ export const AgentConfigPage: React.FC = () => {
             </div>
             <div>
               <label
-                htmlFor="agent-config-proactivity"
+                id="agent-config-proactivity-label" htmlFor="agent-config-proactivity"
                 className={`block text-sm font-medium mb-1.5 ${isDark ? "text-gray-300" : "text-gray-700"}`}
               >
                 {t("agentConfig.field.proactivity")}
               </label>
               <Select
                 id="agent-config-proactivity"
+                labelledBy="agent-config-proactivity-label"
                 value={config.proactivity}
                 onChange={(val) =>
                   updateField("proactivity", val as AgentConfig["proactivity"])
@@ -331,13 +333,14 @@ export const AgentConfigPage: React.FC = () => {
             </div>
             <div>
               <label
-                htmlFor="agent-config-language"
+                id="agent-config-language-label" htmlFor="agent-config-language"
                 className={`block text-sm font-medium mb-1.5 ${isDark ? "text-gray-300" : "text-gray-700"}`}
               >
                 {t("agentConfig.field.language")}
               </label>
               <Select
                 id="agent-config-language"
+                labelledBy="agent-config-language-label"
                 value={config.language}
                 onChange={(val) => updateField("language", val as "de" | "en")}
                 options={[
