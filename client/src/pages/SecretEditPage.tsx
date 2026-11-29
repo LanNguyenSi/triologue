@@ -201,8 +201,9 @@ export const SecretEditPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className={labelCls}>{t("secrets.field.project")}</label>
+                <label htmlFor="secret-project" className={labelCls}>{t("secrets.field.project")}</label>
                 <Select 
+                  id="secret-project"
                   value={projectId} 
                   onChange={(value) => setProjectId(value)}
                   placeholder={t("secrets.noProject")}

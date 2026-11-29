@@ -85,8 +85,9 @@ export const AgentMemoryEditPage: React.FC = () => {
       return (
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label className={labelCls}>{t("memory.fields.severity")} <span className={isDark ? "text-red-400" : "text-red-600"}>*</span></label>
+            <label htmlFor="memory-edit-severity" className={labelCls}>{t("memory.fields.severity")} <span className={isDark ? "text-red-400" : "text-red-600"}>*</span></label>
             <Select 
+              id="memory-edit-severity"
               value={draft.severity} 
               onChange={(value) => updateDraft("severity", value)} 
               placeholder={t("memory.fields.select")}
@@ -301,8 +302,9 @@ export const AgentMemoryEditPage: React.FC = () => {
 
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
-                  <label className={labelCls}>{t("memory.create.type")}</label>
+                  <label htmlFor="memory-edit-type" className={labelCls}>{t("memory.create.type")}</label>
                   <Select 
+                    id="memory-edit-type"
                     value={memoryType} 
                     onChange={(value) => setMemoryType(value as MemoryType)}
                     options={MEMORY_TYPE_OPTIONS.map((type) => ({

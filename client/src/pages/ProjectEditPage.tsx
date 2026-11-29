@@ -398,10 +398,11 @@ export const ProjectEditPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className={`mb-1 block text-xs font-semibold uppercase tracking-wide ${isDark ? 'text-gray-300' : 'text-gray-700'}`}>
+                  <label htmlFor="project-status" className={`mb-1 block text-xs font-semibold uppercase tracking-wide ${isDark ? 'text-gray-300' : 'text-gray-700'}`}>
                     {t('projects.detail.status')}
                   </label>
                   <Select 
+                    id="project-status"
                     value={projectStatus} 
                     onChange={(value) => setProjectStatus(value)}
                     options={[
@@ -630,10 +631,11 @@ export const ProjectEditPage: React.FC = () => {
                         </div>
                       </div>
                       <div>
-                        <label className={`mb-1 block text-xs ${isDark ? 'text-gray-300' : 'text-gray-700'}`}>
+                        <label htmlFor={`milestone-status-${entry.id}`} className={`mb-1 block text-xs ${isDark ? 'text-gray-300' : 'text-gray-700'}`}>
                           {t('projects.context.milestones.status')}
                         </label>
                         <Select
+                          id={`milestone-status-${entry.id}`}
                           value={entry.status}
                           onChange={(value) => updateMilestoneEntry(entry.id, { status: value as MilestoneStatus })}
                           options={[

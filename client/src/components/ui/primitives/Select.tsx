@@ -17,6 +17,8 @@ export interface SelectProps {
   disabled?: boolean;
   className?: string;
   id?: string;
+  /** Names the trigger (and through it the listbox) when no <label for> exists. */
+  "aria-label"?: string;
 }
 
 export const Select: React.FC<SelectProps> = ({
@@ -27,6 +29,7 @@ export const Select: React.FC<SelectProps> = ({
   disabled = false,
   className = "",
   id,
+  "aria-label": ariaLabel,
 }) => {
   const { theme } = useTheme();
   const isDark = theme === "dark";
@@ -139,6 +142,7 @@ export const Select: React.FC<SelectProps> = ({
             ? "border-gray-600/80 bg-gray-800/60 text-white"
             : "border-gray-200/60 bg-white text-gray-900 shadow-subtle"
         } ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+        aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
       >

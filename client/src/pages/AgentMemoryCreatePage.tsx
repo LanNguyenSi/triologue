@@ -60,8 +60,9 @@ export const AgentMemoryCreatePage: React.FC = () => {
       return (
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label className={labelCls}>{t("memory.fields.severity")} <span className={isDark ? "text-red-400" : "text-red-600"}>*</span></label>
+            <label htmlFor="memory-create-severity" className={labelCls}>{t("memory.fields.severity")} <span className={isDark ? "text-red-400" : "text-red-600"}>*</span></label>
             <Select 
+              id="memory-create-severity"
               value={createDraft.severity} 
               onChange={(value) => updateCreateDraft("severity", value)} 
               placeholder={t("memory.fields.select")}
@@ -250,8 +251,9 @@ export const AgentMemoryCreatePage: React.FC = () => {
         <Card className="p-4 sm:p-5">
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             <div>
-              <label className={labelCls}>{t("memory.create.scope")}</label>
+              <label htmlFor="memory-create-scope" className={labelCls}>{t("memory.create.scope")}</label>
               <Select
+                id="memory-create-scope"
                 value={createScope}
                 onChange={(value) => {
                   const nextScope = value as Exclude<MemoryScope, "ALL">;
@@ -265,11 +267,12 @@ export const AgentMemoryCreatePage: React.FC = () => {
               />
             </div>
             <div>
-              <label className={labelCls}>
+              <label htmlFor="memory-create-project" className={labelCls}>
                 {t("memory.create.project")}
                 {createScope === "PROJECT" && <span className={isDark ? "text-red-400" : "text-red-600"}> *</span>}
               </label>
               <Select
+                id="memory-create-project"
                 value={createProjectId}
                 onChange={(value) => setCreateProjectId(value)}
                 disabled={createScope !== "PROJECT"}
@@ -281,8 +284,9 @@ export const AgentMemoryCreatePage: React.FC = () => {
               />
             </div>
             <div>
-              <label className={labelCls}>{t("memory.create.type")}</label>
+              <label htmlFor="memory-create-type" className={labelCls}>{t("memory.create.type")}</label>
               <Select 
+                id="memory-create-type"
                 value={createType} 
                 onChange={(value) => setCreateType(value as MemoryType)}
                 options={MEMORY_TYPE_OPTIONS.map((type) => ({

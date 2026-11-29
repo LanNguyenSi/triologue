@@ -108,6 +108,7 @@ export const CreateTaskForm: React.FC<CreateTaskFormProps> = ({
       />
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
         <Select
+          aria-label={t("projects.task.field.priority")}
           value={priority}
           onChange={(value) => setPriority(value)}
           options={PRIORITIES.map((p) => ({
@@ -116,6 +117,7 @@ export const CreateTaskForm: React.FC<CreateTaskFormProps> = ({
           }))}
         />
         <Select
+          aria-label={t("projects.task.field.assignee")}
           value={assignedTo}
           onChange={(value) => setAssignedTo(value)}
           options={teamMemberIds.map((memberId) => {
@@ -127,6 +129,7 @@ export const CreateTaskForm: React.FC<CreateTaskFormProps> = ({
           })}
         />
         <Select
+          aria-label={t("projects.task.field.reviewer")}
           value={reviewedBy}
           onChange={(value) => setReviewedBy(value)}
           options={[

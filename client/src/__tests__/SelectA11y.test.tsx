@@ -53,3 +53,31 @@ describe("Select listbox accessible name", () => {
     expect(await screen.findByRole("listbox", { name: "Pick a level" })).toBeTruthy();
   });
 });
+
+describe("Select aria-label prop", () => {
+  it("names the trigger and the open listbox by the aria-label", async () => {
+    render(
+      <Select
+        aria-label="Trust level"
+        options={OPTIONS}
+        value="standard"
+        onChange={vi.fn()}
+      />,
+    );
+
+    // The trigger content is the selected option, the name is the field.
+    const trigger = screen.getByRole("button", { name: "Trust level" });
+    expect(trigger.getAttribute("aria-label")).toBe("Trust level");
+    expect(screen.queryByRole("button", { name: "Standard" })).toBeNull();
+    fireEvent.click(trigger);
+
+    expect(await screen.findByRole("listbox", { name: "Trust level" })).toBeTruthy();
+  });
+
+  it("sets no aria-label on the trigger when the prop is not given", () => {
+    render(<Select options={OPTIONS} value="standard" onChange={vi.fn()} />);
+
+    const trigger = screen.getByRole("button", { name: "Standard" });
+    expect(trigger.hasAttribute("aria-label")).toBe(false);
+  });
+});

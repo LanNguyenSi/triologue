@@ -1028,10 +1028,14 @@ export const SettingsPage: React.FC = () => {
                         {agent.webhookUrl}
                       </div>
                       <div className="flex items-center gap-2 mt-2">
-                        <span className={`text-[10px] uppercase tracking-wider ${isDark ? "text-gray-400" : "text-gray-400"}`}>
+                        <label
+                          htmlFor={`agent-visibility-${agent.id}`}
+                          className={`text-[10px] uppercase tracking-wider ${isDark ? "text-gray-400" : "text-gray-400"}`}
+                        >
                           {t("settings.visibility")}:
-                        </span>
+                        </label>
                         <Select
+                          id={`agent-visibility-${agent.id}`}
                           value={agent.visibility || "private"}
                           onChange={async (value) => {
                             try {
