@@ -353,7 +353,7 @@ export function socketHandler(
 
         // Create message. A thread reply bumps the thread's counters in the
         // same transaction as the insert, so messageCount and lastActivity
-        // cannot drift from the stored replies.
+        // cannot drift from the stored replies. message-writer: bounded by the shared check (validateMessageContent above)
         const createMessage = (db: Prisma.TransactionClient) =>
           db.message.create({
             data: {

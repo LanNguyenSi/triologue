@@ -565,4 +565,99 @@ describe('connector proxy: an approval only authorises the input that was approv
     const other = await postDelete({ driveId: 'drive-9', itemId: 'item-Z' });
     expectNeedsNewApproval(other);
   });
+
+  it('executes a reused approval with a body that carries neither taskId nor approvalReason', async () => {
+    // The proxy consumes both fields itself: the approval gate and the
+    // execution share one input (the body minus the two), so the provider
+    // call never sees the caller's task id or free text.
+    seedApproved({ taskId: 'task-1' });
+    prismaMock.task.findUnique.mockResolvedValue(authorizedTask());
+
+    const res = await postDelete({
+      ...ITEM_A,
+      taskId: 'task-1',
+      approvalReason: 'housekeeping',
+    });
+
+    expectRunsAction(res);
+    const [, options] = fetchMock.mock.calls[0];
+    const sentBody = JSON.parse(String(options.body));
+    expect(sentBody).toEqual(ITEM_A);
+    expect(sentBody).not.toHaveProperty('taskId');
+    expect(sentBody).not.toHaveProperty('approvalReason');
+  });
+});
+
+// ── The approval reason is bounded ──────────────────────────────────────────
+
+describe('connector proxy: approvalReason is bounded', () => {
+  const REASON_LIMIT = 1000;
+  const REASON_ERROR = 'approvalReason must be a string of at most 1,000 characters';
+
+  it('accepts a reason of exactly 1,000 characters and stores it on the row', async () => {
+    const reason = 'r'.repeat(REASON_LIMIT);
+
+    const res = await post({ approvalReason: reason });
+
+    expect(res.status).toBe(202);
+    expect(prismaMock.approvalRequest.create).toHaveBeenCalledTimes(1);
+    expect(prismaMock.approvalRequest.create.mock.calls[0][0].data.reason).toBe(reason);
+  });
+
+  it('refuses a reason of 1,001 characters before the lookup, the row, the message and the inbox', async () => {
+    // Mutation targets: remove the length check, or move the check after the
+    // approval create → a row is created and the "not called" assertions fail.
+    prismaMock.task.findUnique.mockResolvedValue(
+      authorizedTask({ project: { roomId: 'room-1' } }),
+    );
+    prismaMock.roomParticipant.findMany.mockResolvedValue([{ userId: 'human-1' }]);
+
+    const res = await post({
+      taskId: 'task-1',
+      approvalReason: 'r'.repeat(REASON_LIMIT + 1),
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: REASON_ERROR });
+    expect(prismaMock.approvalRequest.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
+    expect(prismaMock.message.create).not.toHaveBeenCalled();
+    expect(prismaMock.room.update).not.toHaveBeenCalled();
+    expect(createInboxItemsMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a non-string reason the same way', async () => {
+    const res = await post({ approvalReason: { nested: 'object' } });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: REASON_ERROR });
+    expect(prismaMock.approvalRequest.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
+    expect(prismaMock.message.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses an array reason the same way', async () => {
+    const res = await post({ approvalReason: ['first', 'second'] });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: REASON_ERROR });
+    expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('leaves the reason unchecked for an action that needs no approval', async () => {
+    // The gate never reads the field without requiresApproval, so a bound
+    // violation there answers whatever the execution path answers, as before.
+    getEnabledConnectorMock.mockReturnValue({
+      id: 'github',
+      auth: { provider: 'github', scope: 'repo' },
+      actions: [{ id: 'create-pr', requiresApproval: false }],
+    });
+    (resolveToken as jest.Mock).mockResolvedValue(null);
+
+    const res = await post({ approvalReason: 'r'.repeat(REASON_LIMIT + 1) });
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: 'Integration not connected or token expired' });
+    expect(prismaMock.approvalRequest.findFirst).not.toHaveBeenCalled();
+  });
 });

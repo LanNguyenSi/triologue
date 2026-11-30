@@ -435,7 +435,7 @@ router.post('/messages', authenticate, async (req, res) => {
         continue;
       }
 
-      const created = await prisma.message.create({
+      const created = await prisma.message.create({ // message-writer: bounded by the shared check (validateMessageContent per entry, above)
         data: {
           content: msg.content,
           roomId: msg.roomId,

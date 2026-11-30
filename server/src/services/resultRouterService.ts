@@ -185,6 +185,7 @@ async function postSystemMessage(
   senderId: string,
 ): Promise<void> {
   try {
+    // message-writer: system-generated (fixed result-router texts).
     const message = await prisma.message.create({
       data: {
         content,

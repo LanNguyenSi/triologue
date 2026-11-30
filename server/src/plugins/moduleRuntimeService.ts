@@ -216,6 +216,7 @@ export async function postModuleRunCard(
 
   const content = `${toStatusEmoji(params.status)} [${params.pluginId}/${params.moduleKey}] ${params.summary}`;
 
+  // message-writer: system-generated (a module run card built from plugin metadata and its summary)
   const message = await services.prisma.message.create({
     data: {
       content,

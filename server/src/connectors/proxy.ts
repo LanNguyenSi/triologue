@@ -12,6 +12,11 @@ import { hashActionInput } from "./inputHash";
 
 const router = Router();
 
+// The approval reason is free text for the approver: it is stored on the
+// ApprovalRequest row and copied into the room's SYSTEM message content and
+// every member's inbox item, so it is bounded before any of those writes.
+export const MAX_APPROVAL_REASON_LENGTH = 1000;
+
 function resolveUrlTemplate(
   template: string,
   input: Record<string, unknown>,
@@ -132,6 +137,22 @@ router.post("/:connectorId/actions/:actionId", async (req, res) => {
 
     // Approval gate: check if action requires human approval
     if (action.requiresApproval === true) {
+      // The reason is caller text that goes into the approval row, the room
+      // message and the inbox items, so a non-string or an over-long one is
+      // refused here, before the lookup, the row, the message and the inbox
+      // items. An action without the gate never reads it, so it is not
+      // checked there, exactly as before.
+      const approvalReason = (req.body as { approvalReason?: unknown } | undefined)?.approvalReason;
+      if (
+        approvalReason !== undefined &&
+        (typeof approvalReason !== "string" ||
+          approvalReason.length > MAX_APPROVAL_REASON_LENGTH)
+      ) {
+        return res.status(400).json({
+          error: `approvalReason must be a string of at most ${MAX_APPROVAL_REASON_LENGTH.toLocaleString("en-US")} characters`,
+        });
+      }
+
       const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
       const taskIdForApproval = authorizedTask?.id ?? null;
       // An approval is reusable for 24 h, but only for an identical input.
@@ -219,6 +240,7 @@ router.post("/:connectorId/actions/:actionId", async (req, res) => {
                 reason: req.body?.approvalReason ?? "",
               });
 
+              // message-writer: bounded here (the approvalReason check in this gate bounds the caller text)
               const systemMessage = await prisma.message.create({
                 data: {
                   roomId,
