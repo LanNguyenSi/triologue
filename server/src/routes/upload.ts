@@ -19,6 +19,7 @@ import {
   isAllowedUploadMimeType,
   isImageUploadMimeType,
 } from "../utils/uploadMimeTypes";
+import { messageSchemas } from "../utils/validation";
 
 const router = Router();
 
@@ -78,6 +79,25 @@ router.post("/", authenticate, (req: Request, res: Response) => {
       return res.status(400).json({ error: "roomId is required" });
     }
 
+    // The caption becomes Message.content, so it is bounded by the shared
+    // messageSchemas.create limit before anything is read or written. A
+    // repeated multipart `caption` field arrives as an array, and a bracket
+    // notation as an object: neither can go to Prisma, so a non-string is
+    // refused. Absent, empty and blank captions keep the stored fallback
+    // (`|| ""`) below: a blank caption is stored as given, as before.
+    const caption = req.body.caption;
+    if (caption !== undefined && caption !== "") {
+      if (typeof caption !== "string") {
+        fs.unlinkSync(file.path);
+        return res.status(400).json({ error: "caption must be a string" });
+      }
+      const captionError = messageSchemas.create.validate({ content: caption }).error;
+      if (captionError) {
+        fs.unlinkSync(file.path);
+        return res.status(400).json({ error: captionError.details[0].message });
+      }
+    }
+
     try {
       const participation = await prisma.roomParticipant.findUnique({
         where: {
@@ -103,6 +123,7 @@ router.post("/", authenticate, (req: Request, res: Response) => {
       const messageType = isImage ? "IMAGE" : "FILE";
       const fileUrl = `/uploads/${file.filename}`;
 
+      // message-writer: bounded here (the caption check above applies the shared message bound)
       const message = await prisma.message.create({
         data: {
           content: req.body.caption || "",

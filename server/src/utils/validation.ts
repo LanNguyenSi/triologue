@@ -124,12 +124,17 @@ export const roomSchemas = {
   })
 };
 
+// The one bound every Message.content writer measures against: the schema
+// below and every caller that cannot use the schema as-is (an optional
+// caption, a bot text that is cut instead of refused) take the limit here.
+export const MAX_MESSAGE_CONTENT_LENGTH = 10000;
+
 // Message validation schemas
 export const messageSchemas = {
   create: Joi.object({
     content: Joi.string()
       .min(1)
-      .max(10000)
+      .max(MAX_MESSAGE_CONTENT_LENGTH)
       .required()
       .messages({
         'string.empty': 'Message cannot be empty',

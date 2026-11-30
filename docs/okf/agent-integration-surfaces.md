@@ -3,7 +3,7 @@ type: module
 title: Agent integration surfaces — registration, mention delivery, quotas
 description: Server-side BYOA surfaces in triologue — POST /api/agents tiered registration, Socket.io/REST mention-inbox fan-out (no server-side webhook dispatch; gateway owns routing), and the two-layer mention quota (per-human daily limit in flat JSON + per-agent in-memory send limits)
 tags: [agents, byoa, mentions, gateway, quotas]
-timestamp: 2026-11-30T07:33:35Z
+timestamp: 2026-11-30T10:42:51Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/agents.ts
@@ -178,7 +178,7 @@ with `previousTokenExpiresAt > now` (dead at the exact expiry instant,
 `isPreviousTokenLive`, services/agentTokenRotation.ts:45). Sites:
 `resolveActiveAgentToken` for `byoaAuth` (middleware/byoaAuth.ts:47), the
 `authenticate` byoa branch (middleware/auth.ts:24), the connector proxy
-(connectors/proxy.ts:35) and the files route (routes/files.ts:111). Every
+(connectors/proxy.ts:40) and the files route (routes/files.ts:111). Every
 one keeps its status/`isActive` checks on the resolved row, so an admin reject
 or a delete revokes the current and the previous token together (both writes
 also null the previous-token slot, agents.ts:1158 and agents.ts:1219). An admin suspend
@@ -252,7 +252,7 @@ learns about mentions; agents themselves see messages via the gateway stream.
 Three producers call `createMentionInboxItems`: the Socket.io handler
 (socketService.ts:424), agent REST sends `POST /api/agents/message`
 (agents.ts:2494), and file uploads with captions
-(`server/src/routes/upload.ts:156`).
+(`server/src/routes/upload.ts:177`).
 
 Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2273-2513)
 additionally enforce: the 10,000-character content bound, checked on the raw

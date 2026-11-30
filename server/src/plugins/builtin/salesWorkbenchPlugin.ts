@@ -342,6 +342,23 @@ async function resolveSystemSenderId(fallbackUserId: string): Promise<string> {
   return systemUser?.id || fallbackUserId;
 }
 
+// The /handoff note is caller text that reaches the message content and the
+// message's aiContext, so it is cut to the same 2000-character bound the
+// /memory route applies to its note, surrogate-safe: a pair straddling the
+// cut is dropped whole instead of stored as a lone surrogate Prisma cannot
+// serialise (the note is then one character shorter than the bound).
+const HANDOFF_NOTE_LIMIT = 2000;
+
+function truncateSurrogateSafe(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let head = text.slice(0, limit);
+  const lastUnit = head.charCodeAt(head.length - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    head = head.slice(0, -1);
+  }
+  return head;
+}
+
 async function postScreeningHandoffMessage(params: {
   io: Server | null;
   roomId: string;
@@ -355,6 +372,7 @@ async function postScreeningHandoffMessage(params: {
   const noteText = params.note ? `\n\nHinweis: ${params.note}` : "";
   const content = `📌 Screening-Handoff bereit. ${params.openTaskCount} Aufgaben warten auf Bearbeitung.${noteText}\n\n${params.suggestedPrompt}`;
 
+  // message-writer: bounded here (the /handoff note is cut to HANDOFF_NOTE_LIMIT, the rest is fixed text)
   const message = await prisma.message.create({
     data: {
       content,
@@ -1185,7 +1203,7 @@ router.post(
   async (req, res) => {
     try {
       const projectId = String(req.body?.projectId || "").trim();
-      const note = String(req.body?.note || "").trim();
+      const note = truncateSurrogateSafe(String(req.body?.note || "").trim(), HANDOFF_NOTE_LIMIT);
       if (!projectId) {
         return res.status(400).json({ error: "projectId is required" });
       }
