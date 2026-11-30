@@ -183,3 +183,16 @@ describe("toastT delegates to react-hot-toast's OWN success/error/loading entry 
     );
   });
 });
+
+describe("toastT options", () => {
+  it("passes the options through to toast.error as the second argument", () => {
+    const errorSpy = vi.spyOn(toast, "error");
+
+    toastT.error("common.cancel", { id: "x" });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const [passedArg, passedOptions] = errorSpy.mock.calls[0];
+    expect(isValidElement(passedArg)).toBe(true);
+    expect(passedOptions).toEqual({ id: "x" });
+  });
+});

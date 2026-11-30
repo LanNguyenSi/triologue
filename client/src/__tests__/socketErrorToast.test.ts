@@ -59,6 +59,7 @@ describe("socket error toast: server message branch", () => {
     expect(toasts.error).toHaveBeenCalledTimes(1);
     expect(toasts.error).toHaveBeenCalledWith(
       "Not authorized to send messages in this room",
+      { id: "socket-error:Not authorized to send messages in this room" },
     );
   });
 
@@ -74,12 +75,28 @@ describe("socket error toast: server message branch", () => {
     emitError({ message: "Message cannot exceed 10,000 characters" });
     expect(toasts.error).toHaveBeenCalledWith(
       "Message cannot exceed 10,000 characters",
+      { id: "socket-error:Message cannot exceed 10,000 characters" },
     );
     localStorage.setItem("triologue_language", "de");
     emitError({ message: "threadId must name a thread in this room" });
     expect(toasts.error).toHaveBeenLastCalledWith(
       "threadId must name a thread in this room",
+      { id: "socket-error:threadId must name a thread in this room" },
     );
+  });
+
+  it("gives the same server text twice the same id, so the second replaces the first", () => {
+    emitError({ message: "Rate limited" });
+    emitError({ message: "Rate limited" });
+    expect(toasts.error).toHaveBeenCalledTimes(2);
+    expect(toasts.error.mock.calls[0][1]).toEqual(toasts.error.mock.calls[1][1]);
+    expect(toasts.error.mock.calls[0][1]).toEqual({ id: "socket-error:Rate limited" });
+  });
+
+  it("gives two different server texts two different ids, so both show", () => {
+    emitError({ message: "First reason" });
+    emitError({ message: "Second reason" });
+    expect(toasts.error.mock.calls[0][1]).not.toEqual(toasts.error.mock.calls[1][1]);
   });
 
   it("caps a long message at 300 characters for display", () => {
@@ -98,62 +115,75 @@ describe("socket error toast: server message branch", () => {
 describe("socket error toast: generic fallback branch", () => {
   const DE = "Nachricht konnte nicht gesendet werden.";
   const EN = "Message could not be sent.";
+  const FALLBACK_OPTS = { id: "socket-error:fallback" };
 
   it("English text with an absent payload and language en", () => {
     localStorage.setItem("triologue_language", "en");
     emitError(undefined);
     expect(toasts.error).toHaveBeenCalledTimes(1);
-    expect(toasts.error).toHaveBeenCalledWith(EN);
+    expect(toasts.error).toHaveBeenCalledWith(EN, FALLBACK_OPTS);
   });
 
   it("German text with an absent payload and language de", () => {
     localStorage.setItem("triologue_language", "de");
     emitError(undefined);
-    expect(toasts.error).toHaveBeenCalledWith(DE);
+    expect(toasts.error).toHaveBeenCalledWith(DE, FALLBACK_OPTS);
   });
 
   it("German text with an absent payload and no stored language (default)", () => {
     emitError(undefined);
-    expect(toasts.error).toHaveBeenCalledWith(DE);
+    expect(toasts.error).toHaveBeenCalledWith(DE, FALLBACK_OPTS);
   });
 
   it("English text with an empty object payload and language en", () => {
     localStorage.setItem("triologue_language", "en");
     emitError({});
-    expect(toasts.error).toHaveBeenCalledWith(EN);
+    expect(toasts.error).toHaveBeenCalledWith(EN, FALLBACK_OPTS);
   });
 
   it("falls back for a null payload", () => {
     localStorage.setItem("triologue_language", "en");
     emitError(null);
-    expect(toasts.error).toHaveBeenCalledWith(EN);
+    expect(toasts.error).toHaveBeenCalledWith(EN, FALLBACK_OPTS);
   });
 
   it("falls back for a non-object payload", () => {
     localStorage.setItem("triologue_language", "en");
     emitError("boom");
-    expect(toasts.error).toHaveBeenCalledWith(EN);
+    expect(toasts.error).toHaveBeenCalledWith(EN, FALLBACK_OPTS);
   });
 
   it("falls back when message is not a string", () => {
     localStorage.setItem("triologue_language", "en");
     emitError({ message: 42 });
-    expect(toasts.error).toHaveBeenCalledWith(EN);
+    expect(toasts.error).toHaveBeenCalledWith(EN, FALLBACK_OPTS);
   });
 
   it("falls back when message is empty or only blanks", () => {
     localStorage.setItem("triologue_language", "en");
     emitError({ message: "" });
-    expect(toasts.error).toHaveBeenNthCalledWith(1, EN);
+    expect(toasts.error).toHaveBeenNthCalledWith(1, EN, FALLBACK_OPTS);
     emitError({ message: "   \t " });
-    expect(toasts.error).toHaveBeenNthCalledWith(2, EN);
+    expect(toasts.error).toHaveBeenNthCalledWith(2, EN, FALLBACK_OPTS);
+  });
+
+  it("uses the fallback id on every fallback toast, in both languages", () => {
+    localStorage.setItem("triologue_language", "en");
+    emitError(undefined);
+    emitError({});
+    localStorage.setItem("triologue_language", "de");
+    emitError(null);
+    expect(toasts.error).toHaveBeenCalledTimes(3);
+    for (const call of toasts.error.mock.calls) {
+      expect(call[1]).toEqual({ id: "socket-error:fallback" });
+    }
   });
 
   it("keeps the payload's other fields (code, roomId) out of the toast", () => {
     localStorage.setItem("triologue_language", "en");
     emitError({ code: "PROJECT_CLOSED", roomId: "r1" });
     expect(toasts.error).toHaveBeenCalledTimes(1);
-    expect(toasts.error).toHaveBeenCalledWith(EN);
+    expect(toasts.error).toHaveBeenCalledWith(EN, FALLBACK_OPTS);
   });
 
   it("shows the closed-project message the server sends with a code", () => {
@@ -164,6 +194,7 @@ describe("socket error toast: generic fallback branch", () => {
     });
     expect(toasts.error).toHaveBeenCalledWith(
       "Messages are disabled because the linked project is closed.",
+      { id: "socket-error:Messages are disabled because the linked project is closed." },
     );
   });
 });
