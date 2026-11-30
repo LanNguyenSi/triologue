@@ -43,7 +43,7 @@ import {
   getLinkedProjectStatus,
   isRoomWriteBlocked,
 } from "../utils/projectRoomPolicy";
-import { hasUnstorableCharacter } from "../utils/validation";
+import { hasUnstorableCharacter, validateMessageContent } from "../utils/validation";
 import { pluginManager } from "../plugins/manager";
 import {
   asJsonObject,
@@ -2305,6 +2305,10 @@ router.post("/message", byoaAuth, async (req, res) => {
         .status(400)
         .json({ error: "roomId and non-empty content are required" });
     }
+    // Same content bound as the socket and batch paths (messageSchemas.create), on the raw content, before any query or the dedup map.
+    const contentError = validateMessageContent(content);
+    if (contentError) return res.status(400).json({ error: contentError });
+
     const trimmedContent = content.trim();
 
     // Postgres refuses a NUL in text and Prisma cannot serialise a lone
