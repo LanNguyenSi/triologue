@@ -644,6 +644,19 @@ describe('connector proxy: approvalReason is bounded', () => {
     expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
   });
 
+  it('refuses a null reason the same way (the base stored it as "")', async () => {
+    // `null` is caller text too: at the base it reached the row through the
+    // `?? ""` fallback; the gate now refuses it before any lookup.
+    const res = await post({ approvalReason: null });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: REASON_ERROR });
+    expect(prismaMock.approvalRequest.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
+    expect(prismaMock.message.create).not.toHaveBeenCalled();
+    expect(createInboxItemsMock).not.toHaveBeenCalled();
+  });
+
   it('leaves the reason unchecked for an action that needs no approval', async () => {
     // The gate never reads the field without requiresApproval, so a bound
     // violation there answers whatever the execution path answers, as before.

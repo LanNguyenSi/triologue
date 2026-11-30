@@ -161,7 +161,7 @@ const postWithCaption = (app: express.Express, ...captionFields: Array<[string, 
   return req;
 };
 
-describe('POST /upload — caption content bound', () => {
+describe('POST /upload: caption content bound', () => {
   it('accepts a caption of exactly 10,000 characters and stores it whole', async () => {
     const res = await postWithCaption(buildApp(), ['caption', 'a'.repeat(BOUND)]);
 
@@ -210,10 +210,13 @@ describe('POST /upload — caption content bound', () => {
   });
 
   it('refuses a bracket-notation caption (an object) with 400 and unlinks the file', async () => {
+    // `caption[a]` parses into the object { a: "nested" } (`caption[0]` would
+    // parse into an array, which the repeated-field case above already
+    // covers, so this case pins the object arm of the non-string check).
     const unlinkSpy = jest.spyOn(fs, 'unlinkSync');
     const app = buildApp();
 
-    const res = await postWithCaption(app, ['caption[0]', 'nested']);
+    const res = await postWithCaption(app, ['caption[a]', 'nested']);
 
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: 'caption must be a string' });

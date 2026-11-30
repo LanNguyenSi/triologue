@@ -10,7 +10,8 @@
  *   - longer text is stored as exactly 10,000 characters ending with the
  *     visible "\n\n[truncated]" marker
  *   - a surrogate pair straddling the cut is dropped whole, so the stored
- *     string never holds a lone surrogate Prisma cannot serialise
+ *     string never holds a lone surrogate Prisma cannot serialise; a pair
+ *     that ends exactly at the cut is kept whole at the exact bound
  *   - the warn log names the original length, never the content
  *
  * Mutation-check intent: remove the cut and the 10,001 test stores 10,001
@@ -69,7 +70,7 @@ beforeEach(() => {
   prismaMock.room.update.mockResolvedValue({});
 });
 
-describe('handleTeamsMessage — content bound', () => {
+describe('handleTeamsMessage: content bound', () => {
   it('stores a text of exactly 10,000 characters unchanged', async () => {
     const text = 'a'.repeat(BOUND);
 
@@ -117,6 +118,23 @@ describe('handleTeamsMessage — content bound', () => {
     // The kept head stops before the pair: text.slice(0, cut - 1) keeps the
     // pair out, the plain slice(0, cut) would end on the lone high surrogate.
     expect(content.slice(0, content.length - MARKER.length)).toBe(text.slice(0, cut - 1));
+  });
+
+  it('keeps a surrogate pair that ends exactly at the cut whole at the exact bound', async () => {
+    // The pair occupies units CUT-2 and CUT-1, so the head slice(0, CUT)
+    // ends on the low surrogate of a complete pair: the guard must not back
+    // off, and the stored string is exactly the bound long.
+    const cut = BOUND - MARKER.length;
+    const text = `${'d'.repeat(cut - 2)}\u{1F600}${'e'.repeat(30)}`;
+
+    await handleTeamsMessage(activity(text));
+
+    const content = storedContent();
+    expect(content).toHaveLength(BOUND);
+    expect(content.endsWith(MARKER)).toBe(true);
+    expect(hasLoneSurrogate(content)).toBe(false);
+    expect(content).toContain('\u{1F600}');
+    expect(content.slice(0, cut)).toBe(text.slice(0, cut));
   });
 
   it('logs the original length on the warn, never the content', async () => {

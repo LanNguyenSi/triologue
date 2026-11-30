@@ -10,7 +10,8 @@
  *   - a note of at most 2000 characters is kept whole in both places
  *   - a longer note is cut to 2000 in both places
  *   - a surrogate pair straddling the cut is dropped whole, so neither the
- *     content nor the aiContext holds a lone surrogate
+ *     content nor the aiContext holds a lone surrogate; a pair that ends
+ *     exactly at the cut is kept whole at the exact bound
  *   - an absent or blank note keeps the base behaviour (aiContext.note null,
  *     no "Hinweis:" line)
  *
@@ -111,7 +112,7 @@ beforeEach(() => {
   );
 });
 
-describe('POST /handoff (sales-workbench) — note bound', () => {
+describe('POST /handoff (sales-workbench): note bound', () => {
   it('keeps a note of exactly 2,000 characters whole in the content and the aiContext', async () => {
     const note = 'n'.repeat(NOTE_LIMIT);
 
@@ -147,6 +148,21 @@ describe('POST /handoff (sales-workbench) — note bound', () => {
     expect(hasLoneSurrogate(aiContext.note as string)).toBe(false);
     expect((aiContext.note as string).length).toBeLessThanOrEqual(NOTE_LIMIT);
     expect(hasLoneSurrogate(content)).toBe(false);
+  });
+
+  it('keeps a surrogate pair that ends exactly at the note cut whole at the exact bound', async () => {
+    // The pair occupies note units CUT-2 and CUT-1, so the head slice(0, CUT)
+    // ends on the low surrogate of a complete pair: the guard must not back
+    // off, and the stored note is exactly the bound long.
+    const note = `${'m'.repeat(NOTE_LIMIT - 2)}\u{1F600}${'p'.repeat(10)}`;
+
+    const res = await postHandoff({ projectId: 'project-1', note });
+
+    expect(res.status).toBe(201);
+    const { aiContext } = createdMessage();
+    expect(aiContext.note).toBe(`${'m'.repeat(NOTE_LIMIT - 2)}\u{1F600}`);
+    expect((aiContext.note as string).length).toBe(NOTE_LIMIT);
+    expect(hasLoneSurrogate(aiContext.note as string)).toBe(false);
   });
 
   it('stores no note for an absent or blank note, as at the base', async () => {

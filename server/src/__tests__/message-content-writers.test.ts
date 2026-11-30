@@ -3,8 +3,8 @@
  * BYOA HTTP bound).
  *
  * Each `message.create(` in the server source is a way to store message
- * content, so the set of files holding one is pinned here and each site
- * carries a one-line `message-writer:` comment naming its classification:
+ * content, so the set of files holding one is pinned here with its
+ * classification:
  *
  *   - bounded here: the site bounds its own caller text (upload caption,
  *     connector approvalReason, Teams truncation, sales handoff note)
@@ -13,9 +13,13 @@
  *   - system-generated: the content is built by the server from fixed texts
  *     and identifiers, not from a caller string
  *
+ * The `bounded here` sites carry a one-line `message-writer:` comment naming
+ * their classification; the other files carry their classification in this
+ * table only, so sources this task must not touch stay untouched.
+ *
  * A new writer makes the first assertion fail; whoever adds it bounds the
- * content (or records why no bound applies), adds the comment and the file
- * here.
+ * content (or records why no bound applies), records the classification here
+ * and, for a site that bounds its own caller text, adds the comment too.
  */
 
 import fs from 'fs';
@@ -66,18 +70,21 @@ describe('message.content writers', () => {
   });
 
   it.each(Object.entries(EXPECTED_WRITERS))(
-    '%s carries its classification in a message-writer comment',
+    '%s holds exactly one message.create and is classified',
     (relative, classification) => {
       const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
-      // A standalone comment line or a trailing comment on the write's own
-      // line: a file whose cited lines are pinned elsewhere in the knowledge
-      // bundle takes the trailing form so the numbers do not move.
+      expect(content.split(WRITE_MARKER).length - 1).toBe(1);
+      if (classification !== 'bounded here') return;
+      // Only the four sites that bound their own caller text carry the
+      // comment, in the files that may be edited for it: a standalone
+      // comment line or a trailing comment on the write's own line, so a
+      // file whose cited lines are pinned elsewhere in the knowledge bundle
+      // does not have to move its numbers.
       const markerLines = content
         .split('\n')
         .filter((line) => line.includes('//') && line.includes('message-writer: '));
       expect(markerLines).toHaveLength(1);
       expect(markerLines[0]).toContain(`message-writer: ${classification}`);
-      expect(content.split(WRITE_MARKER).length - 1).toBe(1);
     },
   );
 });
