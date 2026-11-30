@@ -897,6 +897,7 @@ export const SettingsPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label
+                  id="settings-agent-trust-level-label"
                   htmlFor="settings-agent-trust-level"
                   className={`text-xs font-medium block mb-1 ${isDark ? "text-gray-400" : "text-gray-600"}`}
                 >
@@ -904,6 +905,7 @@ export const SettingsPage: React.FC = () => {
                 </label>
                 <Select
                   id="settings-agent-trust-level"
+                  labelledBy="settings-agent-trust-level-label"
                   value={agentTrustLevel}
                   onChange={(value) => setAgentTrustLevel(value as "standard" | "elevated")}
                   options={[
@@ -914,6 +916,7 @@ export const SettingsPage: React.FC = () => {
               </div>
               <div>
                 <label
+                  id="settings-agent-receive-label"
                   htmlFor="settings-agent-receive"
                   className={`text-xs font-medium block mb-1 ${isDark ? "text-gray-400" : "text-gray-600"}`}
                 >
@@ -921,6 +924,7 @@ export const SettingsPage: React.FC = () => {
                 </label>
                 <Select
                   id="settings-agent-receive"
+                  labelledBy="settings-agent-receive-label"
                   value={agentReceiveMode}
                   onChange={(value) => setAgentReceiveMode(value as "mentions" | "all")}
                   options={[
@@ -931,6 +935,7 @@ export const SettingsPage: React.FC = () => {
               </div>
               <div>
                 <label
+                  id="settings-agent-delivery-label"
                   htmlFor="settings-agent-delivery"
                   className={`text-xs font-medium block mb-1 ${isDark ? "text-gray-400" : "text-gray-600"}`}
                 >
@@ -938,6 +943,7 @@ export const SettingsPage: React.FC = () => {
                 </label>
                 <Select
                   id="settings-agent-delivery"
+                  labelledBy="settings-agent-delivery-label"
                   value={agentDelivery}
                   onChange={(value) => setAgentDelivery(value as "sse" | "webhook" | "openclaw-inject")}
                   options={[
@@ -949,6 +955,7 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
             <label
+              id="settings-agent-room-label"
               htmlFor="settings-agent-room"
               className={`text-xs font-medium block ${isDark ? "text-gray-400" : "text-gray-600"}`}
             >
@@ -956,6 +963,7 @@ export const SettingsPage: React.FC = () => {
             </label>
             <Select 
               id="settings-agent-room" 
+              labelledBy="settings-agent-room-label"
               value={agentRoomId} 
               onChange={(value) => setAgentRoomId(value)}
               placeholder={t("settings.addToRoom")}
