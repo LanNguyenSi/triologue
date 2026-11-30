@@ -674,3 +674,68 @@ describe('connector proxy: approvalReason is bounded', () => {
     expect(prismaMock.approvalRequest.findFirst).not.toHaveBeenCalled();
   });
 });
+
+// ── The executed body drops taskId and approvalReason without the gate ──────
+
+describe('connector proxy: an action without the approval gate runs with a body free of taskId and approvalReason', () => {
+  let fetchMock: jest.SpyInstance;
+
+  const ITEM = { base: 'main', head: 'fix-typo', title: 'Fix the typo' };
+  const PR_URL = 'https://api.github.test/repos/acme/widgets/pulls';
+
+  /** The create-pr action without the gate: `requiresApproval` false or absent. */
+  const ungatedConnector = (requiresApproval?: boolean) => ({
+    id: 'github',
+    auth: { provider: 'github', scope: 'repo' },
+    actions: [
+      {
+        id: 'create-pr',
+        ...(requiresApproval === undefined ? {} : { requiresApproval }),
+        method: 'POST',
+        urlTemplate: PR_URL,
+      },
+    ],
+  });
+
+  beforeEach(() => {
+    (resolveToken as jest.Mock).mockResolvedValue('oauth-token');
+    prismaMock.task.findUnique.mockResolvedValue(authorizedTask());
+    fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ pr: 1 }),
+      text: async () => '',
+    } as unknown as Response);
+  });
+
+  afterEach(() => {
+    fetchMock.mockRestore();
+  });
+
+  const expectExecutesBareInput = async (requiresApproval?: boolean) => {
+    getEnabledConnectorMock.mockReturnValue(ungatedConnector(requiresApproval));
+
+    const res = await post({ ...ITEM, taskId: 'task-1', approvalReason: 'x' });
+
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe(PR_URL);
+    expect(options.method).toBe('POST');
+    const sentBody = JSON.parse(String(options.body));
+    expect(sentBody).toEqual(ITEM);
+    expect(sentBody).not.toHaveProperty('taskId');
+    expect(sentBody).not.toHaveProperty('approvalReason');
+    // Without the gate the proxy never looks up or creates an approval row.
+    expect(prismaMock.approvalRequest.findFirst).not.toHaveBeenCalled();
+    expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
+  };
+
+  it('runs the action with the bare input when requiresApproval is false', async () => {
+    await expectExecutesBareInput(false);
+  });
+
+  it('runs the action with the bare input when requiresApproval is absent', async () => {
+    await expectExecutesBareInput();
+  });
+});
