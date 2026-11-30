@@ -73,10 +73,12 @@ paths:
                 $ref: "#/components/schemas/AgentMessageResponse"
         "400":
           description: |
-            Invalid payload: `roomId` or `content` missing, either carrying a
-            NUL character or a lone surrogate (Postgres cannot store them and
-            this is refused before any query), or a `threadId` that is not a
-            non-empty string, is unknown or names a thread of another room.
+            Invalid payload: `roomId` or `content` missing, `content` blank or
+            longer than 10,000 characters (`Message cannot exceed 10,000
+            characters`), either of them carrying a NUL character or a lone
+            surrogate (Postgres cannot store them and this is refused before
+            any query), or a `threadId` that is not a non-empty string, is
+            unknown or names a thread of another room.
           content:
             application/json:
               schema:
@@ -2683,10 +2685,15 @@ components:
         content:
           type: string
           minLength: 1
+          maxLength: 10000
           description: |
-            Message text. A NUL character or a lone surrogate (a JSON body can
-            carry one) is refused with 400 before any query; a well-formed
-            surrogate pair, for example a non-BMP emoji, is stored as given.
+            Message text, at most 10,000 characters: longer content is refused
+            with 400 `{"error":"Message cannot exceed 10,000 characters"}`, the
+            same bound the socket `message:send` handler and
+            POST /api/batch/messages apply. A NUL character or a lone surrogate
+            (a JSON body can carry one) is refused with 400 before any query; a
+            well-formed surrogate pair, for example a non-BMP emoji, is stored
+            as given.
         threadId:
           type: string
           nullable: true

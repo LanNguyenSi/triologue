@@ -255,7 +255,10 @@ Three producers call `createMentionInboxItems`: the Socket.io handler
 (`server/src/routes/upload.ts:156`).
 
 Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2273-2513)
-additionally enforce: control-string filter (`NO_REPLY`, `HEARTBEAT_OK` →
+additionally enforce: the 10,000-character content bound, checked on the raw
+content before every check below and answered `400` with
+"Message cannot exceed 10,000 characters" (agents.ts:2309-2310),
+control-string filter (`NO_REPLY`, `HEARTBEAT_OK` →
 422, agents.ts:2182, agents.ts:2343-2352), room participation (agents.ts:2371-2378), an optional
 `threadId` that must name a thread of the room (looked up only after the
 participation check, agents.ts:2390-2400; a malformed value, including one with a NUL

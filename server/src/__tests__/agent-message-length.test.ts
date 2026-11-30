@@ -7,9 +7,10 @@
  * times per agent per minute. The socket `message:send` handler and
  * POST /api/batch/messages already take their bound from the message create
  * schema (utils/validation.ts, validateMessageContent); the route now does the
- * same, on the raw content the caller sent, before the participation query and
- * before the near-duplicate map, so all three answer the same schema message
- * for the same content.
+ * same, on the raw content the caller sent, before the unstorable-character
+ * check, the control-string check, the participation query and the
+ * near-duplicate map, so all three answer the same schema message for the same
+ * content.
  *
  * Harness: agent-message-thread.test.ts (agentRoutes on a throwaway express
  * app, `../lib/prisma` and the route's other module boundaries mocked). Runs
@@ -18,16 +19,23 @@
  * tests.
  *
  * Mutation guards:
- *   - drop the contentError return -> the 10,001-character test answers 403
- *     (no participant row for that room) or reaches message.create
+ *   - drop the contentError return -> the 10,001-character test answers 201
+ *     (its room has a participant row, so the send reaches message.create)
  *   - move the check below the participation query -> the "no participation
  *     lookup" assertion fails
+ *   - move the bound below the unstorable-character check -> the over-long NUL
+ *     test answers the Postgres message instead of the bound
+ *   - move the bound below the control-string check -> the over-long
+ *     `NO_REPLY` send answers 422 instead of the bound
+ *   - move the bound below the near-duplicate block -> the over-long
+ *     near-duplicate test answers 429 instead of the bound. The map is written
+ *     only after the store, so the "does not seed the duplicate check" test on
+ *     its own does not guard the bound's position: a bound moved below the
+ *     dedup block still answers 400 there.
  *   - validate `trimmedContent` instead of the raw `content` -> the send whose
  *     raw length is past the bound but whose trimmed length is at it is
  *     accepted instead of refused
  *   - answer 422 instead of 400 -> the refused tests fail
- *   - seed the near-duplicate map before the bound (or move the bound below
- *     it) -> the "does not seed the duplicate check" test gets a 429
  */
 
 type AgentTokenRow = {
@@ -299,6 +307,49 @@ describe("POST /api/agents/message, content length bound", () => {
 
     expect(retried.status).toBe(201);
     expect(prisma.message.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the bound, not the near-duplicate 429, for an over-long near-duplicate of a stored message (the bound runs before the dedup check)", async () => {
+    const roomId = freshRoom();
+    // A stored message seeds the near-duplicate map (it is written only after
+    // the store), so the over-long retry below is a real dedup hit: one token
+    // on both sides, similarity 1. Below the dedup block the bound would never
+    // be reached and this send would answer 429.
+    const stored = await post({ roomId, content: "dup" });
+    expect(stored.status).toBe(201);
+
+    const res = await post({
+      roomId,
+      content: Array(2501).fill("dup").join(" "),
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: OVERLONG_MESSAGE });
+    expect(prisma.message.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the bound, not the control-string 422, for over-long content that opens with a control string (the bound runs before that check)", async () => {
+    const roomId = freshRoom();
+
+    const res = await post({ roomId, content: `NO_REPLY${OVERLONG}` });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: OVERLONG_MESSAGE });
+    expect(res.body).not.toHaveProperty("filtered");
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  it("answers the bound, not the unstorable-character message, for over-long content carrying a NUL (the bound runs before that check)", async () => {
+    const roomId = freshRoom();
+
+    const res = await post({
+      roomId,
+      content: `${OVERLONG}\u0000`,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: OVERLONG_MESSAGE });
+    expect(prisma.message.create).not.toHaveBeenCalled();
   });
 
   it("a non-string content keeps the existing 400", async () => {
