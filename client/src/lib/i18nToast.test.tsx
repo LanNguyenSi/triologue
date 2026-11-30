@@ -195,4 +195,46 @@ describe("toastT options", () => {
     expect(isValidElement(passedArg)).toBe(true);
     expect(passedOptions).toEqual({ id: "x" });
   });
+
+  it("passes the options through to toast.success as the second argument", () => {
+    const successSpy = vi.spyOn(toast, "success");
+    successSpy.mockClear();
+
+    toastT.success("common.loading", { id: "x" });
+
+    expect(successSpy).toHaveBeenCalledTimes(1);
+    const [passedArg, passedOptions] = successSpy.mock.calls[0];
+    expect(isValidElement(passedArg)).toBe(true);
+    expect(passedOptions).toEqual({ id: "x" });
+  });
+
+  it("passes the options through to toast.loading as the second argument", () => {
+    const loadingSpy = vi.spyOn(toast, "loading");
+    loadingSpy.mockClear();
+
+    toastT.loading("common.close", { id: "x" });
+
+    expect(loadingSpy).toHaveBeenCalledTimes(1);
+    const [passedArg, passedOptions] = loadingSpy.mock.calls[0];
+    expect(isValidElement(passedArg)).toBe(true);
+    expect(passedOptions).toEqual({ id: "x" });
+  });
+
+  it("calls toast.success, error and loading with exactly one argument when no options are given", () => {
+    const successSpy = vi.spyOn(toast, "success");
+    const errorSpy = vi.spyOn(toast, "error");
+    const loadingSpy = vi.spyOn(toast, "loading");
+    // The spies are shared with earlier cases; start from empty call lists.
+    successSpy.mockClear();
+    errorSpy.mockClear();
+    loadingSpy.mockClear();
+
+    toastT.success("common.loading");
+    toastT.error("common.cancel");
+    toastT.loading("common.close");
+
+    expect(successSpy.mock.calls[0]).toHaveLength(1);
+    expect(errorSpy.mock.calls[0]).toHaveLength(1);
+    expect(loadingSpy.mock.calls[0]).toHaveLength(1);
+  });
 });
