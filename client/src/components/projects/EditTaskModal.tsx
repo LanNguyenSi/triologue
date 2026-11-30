@@ -26,13 +26,15 @@ const normalizeUsedMemoryIds = (value: string): string[] =>
 const Field: React.FC<{
   htmlFor: string;
   label: string;
+  labelId?: string;
   children: React.ReactNode;
-}> = ({ htmlFor, label, children }) => {
+}> = ({ htmlFor, label, labelId, children }) => {
   const { theme } = useTheme();
   const isDark = theme === "dark";
   return (
     <div>
       <label
+        id={labelId}
         htmlFor={htmlFor}
         className={`mb-1.5 block text-sm font-medium ${isDark ? "text-gray-300" : "text-gray-700"}`}
       >
@@ -188,10 +190,12 @@ export const EditTaskModal: React.FC<EditTaskModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Field
               htmlFor={fieldId("priority")}
+              labelId={`${fieldId("priority")}-label`}
               label={t("projects.task.field.priority")}
             >
               <Select
                 id={fieldId("priority")}
+                labelledBy={`${fieldId("priority")}-label`}
                 value={editTaskPriority}
                 onChange={(value) => setEditTaskPriority(value)}
                 options={PRIORITIES.map((priority) => ({
@@ -202,10 +206,12 @@ export const EditTaskModal: React.FC<EditTaskModalProps> = ({
             </Field>
             <Field
               htmlFor={fieldId("assignee")}
+              labelId={`${fieldId("assignee")}-label`}
               label={t("projects.task.field.assignee")}
             >
               <Select
                 id={fieldId("assignee")}
+                labelledBy={`${fieldId("assignee")}-label`}
                 value={editTaskAssignee}
                 onChange={(value) => setEditTaskAssignee(value)}
                 options={memberOptions(teamMemberIds)}
@@ -213,10 +219,12 @@ export const EditTaskModal: React.FC<EditTaskModalProps> = ({
             </Field>
             <Field
               htmlFor={fieldId("reviewer")}
+              labelId={`${fieldId("reviewer")}-label`}
               label={t("projects.task.field.reviewer")}
             >
               <Select
                 id={fieldId("reviewer")}
+                labelledBy={`${fieldId("reviewer")}-label`}
                 value={editTaskReviewer}
                 onChange={(value) => setEditTaskReviewer(value)}
                 options={[
