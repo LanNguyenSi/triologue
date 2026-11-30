@@ -96,6 +96,14 @@ describe('InboxPage message escaping', () => {
     await waitFor(() => expect(screen.getByText(PLAIN)).toBeTruthy());
     expect(screen.queryByText('inbox.message.escaped')).toBeNull();
   });
+
+  it('shows a Braille pattern blank in a message escaped with the marker', async () => {
+    inboxResponse('Open\u2800the project to see details.');
+    const { container } = render(<MemoryRouter><InboxPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByText('inbox.message.escaped')).toBeTruthy());
+    expect(container.textContent).toContain('Open\\u2800the project to see details.');
+    expect(container.textContent).not.toContain('\u2800');
+  });
 });
 
 describe('DashboardPage message escaping', () => {

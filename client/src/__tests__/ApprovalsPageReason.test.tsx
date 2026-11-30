@@ -73,4 +73,13 @@ describe('ApprovalCard reason escaping', () => {
     expect(screen.getByText('Merge PR #42 into main')).toBeTruthy();
     expect(screen.queryByText('approvals.input.escaped')).toBeNull();
   });
+
+  it('shows a blank Hangul filler in the reason as a visible escape and warns', async () => {
+    mountWithReason('Merge PR #42\u3164\u3164 into main');
+    await waitForCard();
+    const text = document.body.textContent!;
+    expect(text).toContain('Merge PR #42\\u3164\\u3164 into main');
+    expect(text).not.toContain('\u3164');
+    expect(screen.getByText('approvals.input.escaped')).toBeTruthy();
+  });
 });

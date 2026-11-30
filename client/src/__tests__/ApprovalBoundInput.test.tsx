@@ -180,6 +180,69 @@ describe('invisible characters', () => {
   });
 });
 
+describe('blank-rendering letters and symbols', () => {
+  const blanks: Array<{ char: string; escape: string; label: string }> = [
+    { char: '\u115F', escape: '\\u115F', label: 'Hangul choseong filler' },
+    { char: '\u1160', escape: '\\u1160', label: 'Hangul medial filler' },
+    { char: '\u3164', escape: '\\u3164', label: 'Hangul filler' },
+    { char: '\uFFA0', escape: '\\uFFA0', label: 'halfwidth Hangul filler' },
+    { char: '\u2800', escape: '\\u2800', label: 'Braille pattern blank' },
+  ];
+
+  for (const { char, escape, label } of blanks) {
+    it(`escapes the ${label} alone and inside text`, () => {
+      expect(escapeInvisible(char)).toEqual({ text: escape, escaped: true });
+      expect(escapeInvisible(`Merge PR #42${char}into main`)).toEqual({
+        text: `Merge PR #42${escape}into main`,
+        escaped: true,
+      });
+    });
+
+    it(`shows the ${label} in the bound input as the escape with the warning`, () => {
+      mount({ reason: `open${char}the project` });
+      const text = document.querySelector('pre')!.textContent!;
+      expect(text).toContain(`"reason": "open${escape}the project"`);
+      expect(text.includes(char)).toBe(false);
+      expect(screen.getByText('approvals.input.escaped')).toBeTruthy();
+    });
+  }
+
+  it('escapes every blank letter of one input in a single pass', () => {
+    const all = '\u115F\u1160\u3164\uFFA0\u2800';
+    expect(escapeInvisible(all)).toEqual({
+      text: '\\u115F\\u1160\\u3164\\uFFA0\\u2800',
+      escaped: true,
+    });
+  });
+
+  it('leaves visible spacing characters unchanged', () => {
+    for (const char of ['\u00A0', '\u2003', '\u3000']) {
+      expect(escapeInvisible(`a${char}b`)).toEqual({ text: `a${char}b`, escaped: false });
+    }
+  });
+
+  it('leaves a Braille dot and Hangul letters unchanged', () => {
+    for (const char of ['\u2801', '\uD55C', '\u1100']) {
+      expect(escapeInvisible(`a${char}b`)).toEqual({ text: `a${char}b`, escaped: false });
+    }
+  });
+
+  it('leaves an emoji with variation selector sixteen unchanged', () => {
+    expect(escapeInvisible('\u2764\uFE0F')).toEqual({ text: '\u2764\uFE0F', escaped: false });
+  });
+
+  it('leaves plain ASCII unchanged', () => {
+    expect(escapeInvisible('plain ASCII 42')).toEqual({ text: 'plain ASCII 42', escaped: false });
+  });
+
+  it('shows no warning for a bound input of visible spacing, Hangul letters and an emoji', () => {
+    mount({ a: '\u00A0\u2003\u3000\u2801\uD55C\u1100\u2764\uFE0F', b: 'plain' });
+    const text = document.querySelector('pre')!.textContent!;
+    expect(text).toContain('\u00A0\u2003\u3000\u2801\uD55C\u1100\u2764\uFE0F');
+    expect(screen.queryByText('approvals.input.escaped')).toBeNull();
+  });
+});
+
 describe('exclusion list matches the server', () => {
   it('equals the keys proxy.ts deletes from the hashed input', () => {
     const src = readFileSync(
