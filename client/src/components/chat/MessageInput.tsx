@@ -31,6 +31,8 @@ const ALLOWED_TYPES = [
 ];
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+// One id for both limit refusals: a repeated refusal replaces the visible toast.
+const MESSAGE_LIMIT_TOAST_ID = "message-limit";
 
 const formatFileSize = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`;
@@ -73,7 +75,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     // it: a draft that would pass the server bound is refused instead, and the
     // draft stays as it was.
     if (exceedsMessageLimit(newMsg)) {
-      toastT.error("chat.messageLimitReached");
+      toastT.error("chat.messageLimitReached", { id: MESSAGE_LIMIT_TOAST_ID });
       closeMention();
       return;
     }
@@ -240,7 +242,7 @@ export const MessageInput: React.FC<MessageInputProps> = ({
     // in code, so the bound is checked here and an insertion that would not
     // fit is refused with the draft untouched.
     if (exceedsMessageLimit(newMsg)) {
-      toastT.error("chat.messageLimitReached");
+      toastT.error("chat.messageLimitReached", { id: MESSAGE_LIMIT_TOAST_ID });
       return;
     }
     setMessage(newMsg);

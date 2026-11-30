@@ -287,3 +287,30 @@ describe("mention insertion is bounded", () => {
     expect(shownKey()).toBe("chat.messageLimitReached");
   });
 });
+
+describe("limit refusals share one toast id", () => {
+  it("six refused emoji insertions all carry the same id, so one toast stays visible", () => {
+    const box = renderInput();
+    openPicker();
+    setDraft(box, "a".repeat(MAX_MESSAGE_LENGTH - 1));
+
+    for (let i = 0; i < 6; i++) picker.clickEmoji(GRIN);
+
+    expect(toasts.error).toHaveBeenCalledTimes(6);
+    for (const call of toasts.error.mock.calls) {
+      expect(call[1]).toEqual({ id: "message-limit" });
+    }
+  });
+
+  it("the mention refusal uses the same id as the emoji refusal", () => {
+    const box = renderInput();
+    const draft = "a".repeat(MAX_MESSAGE_LENGTH - 4);
+    setDraft(box, draft);
+    Object.assign(mention.state, { active: true, query: "bo", startPos: draft.length });
+
+    mention.selectMention("bob");
+
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+    expect(toasts.error.mock.calls[0][1]).toEqual({ id: "message-limit" });
+  });
+});

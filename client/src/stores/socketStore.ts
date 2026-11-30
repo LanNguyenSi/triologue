@@ -123,7 +123,7 @@ export const useSocketStore = create<SocketState>((set, get) => ({
           ? (data as { message: string }).message.slice(0, ERROR_TOAST_MAX_LENGTH)
           : null;
       if (serverMessage) {
-        toast.error(serverMessage);
+        toast.error(serverMessage, { id: `socket-error:${serverMessage}` });
         return;
       }
       const lang = localStorage.getItem("triologue_language") || "de";
@@ -131,6 +131,7 @@ export const useSocketStore = create<SocketState>((set, get) => ({
         lang === "de"
           ? "Nachricht konnte nicht gesendet werden."
           : "Message could not be sent.",
+        { id: "socket-error:fallback" },
       );
     });
 

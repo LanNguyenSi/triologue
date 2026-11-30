@@ -31,14 +31,25 @@ function TranslatedToastMessage({ i18nKey }: { i18nKey: string }): ReactElement 
   return <>{t(i18nKey)}</>;
 }
 
+type ToastOptions = Parameters<typeof toast.error>[1];
+
+/**
+ * The optional `options` argument (react-hot-toast `ToastOptions`) is passed
+ * through only when given, so a call without it keeps calling the toast with
+ * the element alone. An `id` makes a repeated toast replace the visible one
+ * instead of stacking.
+ */
 export const toastT = {
-  success(i18nKey: string) {
-    return toast.success(<TranslatedToastMessage i18nKey={i18nKey} />);
+  success(i18nKey: string, options?: ToastOptions) {
+    const el = <TranslatedToastMessage i18nKey={i18nKey} />;
+    return options === undefined ? toast.success(el) : toast.success(el, options);
   },
-  error(i18nKey: string) {
-    return toast.error(<TranslatedToastMessage i18nKey={i18nKey} />);
+  error(i18nKey: string, options?: ToastOptions) {
+    const el = <TranslatedToastMessage i18nKey={i18nKey} />;
+    return options === undefined ? toast.error(el) : toast.error(el, options);
   },
-  loading(i18nKey: string) {
-    return toast.loading(<TranslatedToastMessage i18nKey={i18nKey} />);
+  loading(i18nKey: string, options?: ToastOptions) {
+    const el = <TranslatedToastMessage i18nKey={i18nKey} />;
+    return options === undefined ? toast.loading(el) : toast.loading(el, options);
   },
 };
