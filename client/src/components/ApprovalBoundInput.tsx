@@ -19,10 +19,13 @@ export function boundInputOf(actionInput: unknown): unknown {
   return Object.keys(rest).length === 0 ? undefined : rest;
 }
 
-// Control (Cc) and format (Cf) characters, line/paragraph separators. JSON.stringify
-// leaves most of these raw, so bidi overrides and zero-width characters could
-// reorder or hide text in the card. The layout newline is kept.
-const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+// Control (Cc) and format (Cf) characters, line/paragraph separators, and the
+// Hangul fillers (U+115F, U+1160, U+3164, U+FFA0, category Lo) and the Braille
+// pattern blank (U+2800, So): letters and symbols that render as blank space.
+// JSON.stringify leaves most of these raw, so bidi overrides, zero-width
+// characters and blank-rendering letters could reorder, space out or hide text
+// in the card. The layout newline is kept.
+const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/gu;
 
 export function escapeInvisible(text: string): { text: string; escaped: boolean } {
   let escaped = false;
