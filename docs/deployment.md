@@ -106,7 +106,7 @@ before running `make up`; the compose file carries the Traefik router labels
 for the default domain (`opentriologue.ai`). The frontend nginx
 (`nginx/traefik.conf`) sets `Strict-Transport-Security`, `X-Content-Type-Options`
 and `X-Frame-Options` on the SPA responses it serves from disk, and the api
-sets its own on `/api` responses, so no header is sent twice. For local development without
+sets its own on `/api` responses, so no header is sent twice. The TLS template (`client/nginx.conf`, not used in production) follows the same rule with the same values, and the same checks hold it to it. For local development without
 Traefik, use `make dev` or `make dev-full` (`docker-compose.dev.yml`) instead;
 that file is its own compose project (`name: triologue-dev`) with its own
 container names (`triologue-dev-*`), network (`triologue-dev-network`) and

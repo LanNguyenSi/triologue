@@ -19,7 +19,8 @@ residual: a second server block in the same file (default_server, or an
 Every check below is expressed on that tree.
 
 Second mode: nginx-config-lint.py <file> <label> <ignored> --security-headers
-checks the SPA locations of nginx/traefik.conf only. The third argument is a
+checks the SPA locations of the two frontend configs that serve it
+(nginx/traefik.conf and the TLS template client/nginx.conf). The third argument is a
 placeholder (the upload limit is not read in this mode). A location that
 serves files from disk (no proxy_pass, no return, and a root or alias of its
 own or a root at server level) must send Strict-Transport-Security,

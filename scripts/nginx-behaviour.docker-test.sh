@@ -12,12 +12,17 @@
 #      ?ft=<file token>, and the log drops the query whatever it holds);
 #      a request outside /api/files/ still logs its query, so the log check is
 #      not vacuous.
-# nginx/traefik.conf only, a third invariant:
+# nginx/traefik.conf and client/nginx.conf, a third invariant:
 #   3. every response from a location that serves the SPA from disk carries
 #      Strict-Transport-Security, X-Content-Type-Options and X-Frame-Options
 #      exactly once on the GET requests the script sends (404 included;
 #      nginx repeats `always` headers on a 416, which is not asserted), and a
 #      proxied location adds none of them (the upstream sends its own).
+#      client/nginx.conf also proves that /socket.io/x.html and /socket.io/x.js
+#      reach the upstream, that /gateway/x.html and /byoa/x.html are proxied
+#      (not served from disk), that a missing .html file falls back to the SPA
+#      shell with the three headers, and that a root file outside /assets/
+#      carries no immutable Cache-Control.
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test with the config copied to
@@ -260,13 +265,13 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     fail "non-files request did not log its query; the log check would be vacuous"
   fi
 
-  # 3. Security headers (the production frontend config only): files nginx
+  # 3. Security headers (the two frontend configs): files nginx
   # serves from disk carry the three headers, a proxied response carries none
   # from nginx (the stub upstream sets none, so any header here is nginx's).
   # / and /some/spa/route end in the .html location through the try_files
   # redirect to /index.html; /probe.txt is the request that location / itself
   # answers.
-  if [ "$rel" = "nginx/traefik.conf" ]; then
+  if [ "$rel" = "nginx/traefik.conf" ] || [ "$rel" = "client/nginx.conf" ]; then
     docker exec "$ngx" sh -c 'mkdir -p /usr/share/nginx/html/assets; echo "x" > /usr/share/nginx/html/assets/probe.js; echo "x" > /usr/share/nginx/html/probe.txt'
     local hpath hdrs name
     for hpath in / /index.html /probe.txt /some/spa/route /assets/probe.js /assets/missing.js; do
@@ -284,6 +289,45 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
       fail "GET /api/x carries a security header although the stub upstream sets none (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"
     else
       pass "GET /api/x carries no security header from nginx"
+    fi
+    # The TLS template keeps every regex location away from the proxied
+    # prefixes (^~): a .html or .js name under them must be proxied, not
+    # served from disk. /socket.io/ goes to the stub and echoes the request;
+    # /byoa/ and /gateway/ go to the gateway address on the docker host, which
+    # nothing answers on this private network, so a proxied request ends in
+    # 502 or 504, while a file served from disk would answer 200 or 404.
+    if [ "$rel" = "client/nginx.conf" ]; then
+      local ppath
+      for ppath in /socket.io/x.js /socket.io/x.html; do
+        body="$(req "$scheme://127.0.0.1$ppath")"
+        case "$body" in
+          *"method=GET uri=$ppath"*) pass "GET $ppath reaches the upstream" ;;
+          *) fail "GET $ppath did not reach the upstream (got: $body)" ;;
+        esac
+      done
+      # A missing .html name falls back to the SPA shell (200), as in
+      # nginx/traefik.conf, with the three headers once.
+      docker exec "$ngx" sh -c 'echo "SPA-SHELL" > /usr/share/nginx/html/index.html'
+      body="$(req "$scheme://127.0.0.1/missing.html")"
+      code="$(status "$scheme://127.0.0.1/missing.html")"
+      if [ "$code" = 200 ] && [ "$body" = "SPA-SHELL" ]; then pass "GET /missing.html falls back to the SPA shell (200)"; else fail "GET /missing.html answered $code with body '$body' (want 200 and the SPA shell)"; fi
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/missing.html" | tr -d '\r')"
+      for name in "Strict-Transport-Security: max-age=15552000; includeSubDomains" "X-Content-Type-Options: nosniff" "X-Frame-Options: SAMEORIGIN"; do
+        if [ "$(printf '%s\n' "$hdrs" | grep -c -i -x -F "$name")" = 1 ]; then pass "GET /missing.html carries '$name' once"; else fail "GET /missing.html does not carry '$name' exactly once"; fi
+      done
+      # Only /assets/ is cached as immutable; a root file is not.
+      docker exec "$ngx" sh -c 'echo "x" > /usr/share/nginx/html/favicon.svg'
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/favicon.svg" | tr -d '\r')"
+      if printf '%s\n' "$hdrs" | grep -q -i '^cache-control:.*immutable'; then fail "GET /favicon.svg carries an immutable Cache-Control (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"; else pass "GET /favicon.svg carries no immutable Cache-Control"; fi
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/assets/probe.js" | tr -d '\r')"
+      if printf '%s\n' "$hdrs" | grep -q -i '^cache-control:.*immutable'; then pass "GET /assets/probe.js is cached as immutable"; else fail "GET /assets/probe.js carries no immutable Cache-Control"; fi
+      for ppath in /gateway/x.html /byoa/x.html; do
+        code="$(status "$scheme://127.0.0.1$ppath")"
+        case "$code" in
+          502 | 504) pass "GET $ppath is proxied (gateway unreachable here, $code)" ;;
+          *) fail "GET $ppath answered $code, not a proxy error: it may be served from disk" ;;
+        esac
+      done
     fi
   fi
 
