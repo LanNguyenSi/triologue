@@ -10,6 +10,11 @@ make up         # docker compose up -d (production)
 make deploy     # backup, build, update, then wait for health (status)
 ```
 
+`npm run deploy` is that same path: the root npm script runs `make deploy`, and
+`scripts/package-scripts.test.sh` (run in CI) fails when `scripts.deploy` is
+anything other than absent or exactly `make deploy`, so no npm entry point can
+skip the backup or the health wait.
+
 `make deploy` runs `backup`, `build` and `update` in that order and stops at
 the first failure. `update` is `docker compose up -d` without a preceding
 `down`: Compose recreates only the services whose image or configuration
