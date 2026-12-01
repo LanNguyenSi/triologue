@@ -2,7 +2,7 @@
 # Behavioural test of the four nginx proxy configs against a real nginx.
 # scripts/nginx-configs.test.sh checks the configs structurally (fast, no
 # daemon); this script runs each one in the nginx image client/Dockerfile uses
-# and proves the two invariants at runtime:
+# and proves these invariants at runtime:
 #   1. a 10 MB body to /api/ is let through and a 13 MB body gets 413
 #      (client_max_body_size 12m in location ^~ /api/),
 #   2. GET and POST /api/files/<x> with a secret in the query never put the
@@ -15,8 +15,9 @@
 # nginx/traefik.conf only, a third invariant:
 #   3. every response from a location that serves the SPA from disk carries
 #      Strict-Transport-Security, X-Content-Type-Options and X-Frame-Options
-#      exactly once (404 and 405 included), and a proxied location adds none
-#      of them (the upstream sends its own).
+#      exactly once on the GET requests the script sends (404 included;
+#      nginx repeats `always` headers on a 416, which is not asserted), and a
+#      proxied location adds none of them (the upstream sends its own).
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test with the config copied to
