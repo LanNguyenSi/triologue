@@ -382,9 +382,72 @@ def check(rel, root, min_mb):
         ok("%s: access log stays on" % rel)
 
 
+REQUIRED_HEADERS = {
+    "strict-transport-security": "max-age=15552000; includeSubDomains",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN",
+}
+
+
+def effective_headers(server, loc):
+    """add_header directives that apply to a location: its own, or, when it
+    has none, the server level's (nginx inherits add_header only from a level
+    that sets none)."""
+    own = loc.direct("add_header")
+    return own if own else server.direct("add_header")
+
+
+def check_security_headers(rel, root):
+    """Every location that serves files from disk (has a root) must send the
+    three security headers with their exact value and `always`, and no
+    location that proxies may send any of them (the upstream sets its own, a
+    second add_header would duplicate the header)."""
+    servers = [d for d in root.walk() if d.name == "server" and d.is_block]
+    if not servers:
+        bad("%s: no server block to check security headers in" % rel)
+        return
+    served = 0
+    for srv in servers:
+        for loc in [d for d in srv.walk() if d.name == "location" and d.is_block]:
+            hdrs = {}
+            for h in effective_headers(srv, loc):
+                if h.args:
+                    hdrs.setdefault(h.args[0].lower(), []).append(h)
+            where = "location %s" % " ".join(loc.args)
+            if loc.direct("proxy_pass"):
+                extra = sorted(set(hdrs) & set(REQUIRED_HEADERS))
+                if extra:
+                    bad("%s: proxied %s sets %s, which duplicates the header the upstream sends"
+                        % (rel, where, ", ".join(extra)))
+                else:
+                    ok("%s: proxied %s sets none of the security headers" % (rel, where))
+            elif loc.direct("root"):
+                served += 1
+                for name, value in REQUIRED_HEADERS.items():
+                    found = hdrs.get(name, [])
+                    good = [h for h in found if h.args[1:] == [value, "always"]]
+                    if len(found) == 1 and good:
+                        ok("%s: %s sends %s with always" % (rel, where, name))
+                    else:
+                        bad("%s: %s (line %d) does not send %s exactly once as '%s' with always (a location with any add_header of its own inherits none from the server level)"
+                            % (rel, where, loc.line, name, value))
+    if served == 0:
+        bad("%s: no location with a root directive, nothing serves the SPA" % rel)
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[4] == "--security-headers":
+        path, rel = sys.argv[1], sys.argv[2]
+        try:
+            with open(path, encoding="latin-1") as fh:
+                root = parse(fh.read())
+        except ParseError as e:
+            bad("%s: cannot parse as nginx syntax: %s" % (rel, e))
+            return 1
+        check_security_headers(rel, root)
+        return 1 if fails else 0
     if len(sys.argv) != 4:
-        print("usage: nginx-config-lint.py <file> <label> <min-upload-mb>", file=sys.stderr)
+        print("usage: nginx-config-lint.py <file> <label> <min-upload-mb> | <file> <label> <ignored> --security-headers", file=sys.stderr)
         return 2
     path, rel, min_mb = sys.argv[1], sys.argv[2], int(sys.argv[3])
     try:

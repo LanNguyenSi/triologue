@@ -98,7 +98,10 @@ that the `frontend` service joins for TLS termination, and it does not
 publish the frontend port directly. Create that network once per host
 (`docker network create traefik`) and have a Traefik instance attached to it
 before running `make up`; the compose file carries the Traefik router labels
-for the default domain (`opentriologue.ai`). For local development without
+for the default domain (`opentriologue.ai`). The frontend nginx
+(`nginx/traefik.conf`) sets `Strict-Transport-Security`, `X-Content-Type-Options`
+and `X-Frame-Options` on the SPA responses it serves from disk, and the api
+sets its own on `/api` responses, so no header is sent twice. For local development without
 Traefik, use `make dev` or `make dev-full` (`docker-compose.dev.yml`) instead;
 that file is its own compose project (`name: triologue-dev`) with its own
 container names (`triologue-dev-*`), network (`triologue-dev-network`) and

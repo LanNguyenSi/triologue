@@ -254,6 +254,33 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     fail "non-files request did not log its query; the log check would be vacuous"
   fi
 
+  # 3. Security headers (the production frontend config only): files nginx
+  # serves from disk carry the three headers, a proxied response carries none
+  # from nginx (the stub upstream sets none, so any header here is nginx's).
+  # / and /some/spa/route end in the .html location through the try_files
+  # redirect to /index.html; /probe.txt is the request that location / itself
+  # answers.
+  if [ "$rel" = "nginx/traefik.conf" ]; then
+    docker exec "$ngx" sh -c 'mkdir -p /usr/share/nginx/html/assets; echo "x" > /usr/share/nginx/html/assets/probe.js; echo "x" > /usr/share/nginx/html/probe.txt'
+    local hpath hdrs name
+    for hpath in / /index.html /probe.txt /some/spa/route /assets/probe.js /assets/missing.js; do
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1$hpath" | tr -d '\r')"
+      for name in "Strict-Transport-Security: max-age=15552000; includeSubDomains" "X-Content-Type-Options: nosniff" "X-Frame-Options: SAMEORIGIN"; do
+        if [ "$(printf '%s\n' "$hdrs" | grep -c -i -x -F "$name")" = 1 ]; then
+          pass "GET $hpath carries '$name' once"
+        else
+          fail "GET $hpath does not carry '$name' exactly once (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"
+        fi
+      done
+    done
+    hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/api/x" | tr -d '\r')"
+    if printf '%s\n' "$hdrs" | grep -q -i -E '^(strict-transport-security|x-content-type-options|x-frame-options):'; then
+      fail "GET /api/x carries a security header although the stub upstream sets none (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"
+    else
+      pass "GET /api/x carries no security header from nginx"
+    fi
+  fi
+
   cleanup
 }
 
