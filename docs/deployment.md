@@ -403,8 +403,8 @@ compose build in `pre_update`, because that hook runs on the old tree.
 The nginx proxy configs (`client/nginx.conf`, `client/nginx.default.conf`,
 `nginx/traefik.conf`, `nginx/dev.conf`) are checked structurally by
 `scripts/nginx-configs.test.sh` and at runtime, in a real nginx, by
-`scripts/nginx-behaviour.docker-test.sh` (upload limit and file-token
-logging); CI runs both.
+`scripts/nginx-behaviour.docker-test.sh` (upload limit, file-token
+logging and security headers); CI runs both.
 
 ## Backups
 

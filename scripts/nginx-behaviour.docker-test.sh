@@ -12,6 +12,11 @@
 #      ?ft=<file token>, and the log drops the query whatever it holds);
 #      a request outside /api/files/ still logs its query, so the log check is
 #      not vacuous.
+# nginx/traefik.conf only, a third invariant:
+#   3. every response from a location that serves the SPA from disk carries
+#      Strict-Transport-Security, X-Content-Type-Options and X-Frame-Options
+#      exactly once (404 and 405 included), and a proxied location adds none
+#      of them (the upstream sends its own).
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test with the config copied to

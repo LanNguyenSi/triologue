@@ -128,7 +128,7 @@ fails=$((fails + nfail))
 if [ "$rc" -ne 0 ] && [ "$nfail" -eq 0 ]; then
   fail "nginx/traefik.conf: security-header check exited $rc without a verdict"
 fi
-EXPECTED_HEADER_FIXTURES=4
+EXPECTED_HEADER_FIXTURES=14
 seen=0
 for fx in "$ROOT"/scripts/fixtures/nginx-headers-reject/*.conf; do
   [ -f "$fx" ] || continue
@@ -145,6 +145,17 @@ done
 if [ "$seen" -ne "$EXPECTED_HEADER_FIXTURES" ]; then
   fail "expected $EXPECTED_HEADER_FIXTURES header fixtures in scripts/fixtures/nginx-headers-reject, found $seen"
 fi
+
+# Valid configs the security-header check must still accept.
+for fx in "$ROOT"/scripts/fixtures/nginx-headers-accept/*.conf; do
+  [ -f "$fx" ] || { fail "no header accept fixture found"; continue; }
+  name="$(basename "$fx" .conf)"
+  if python3 "$ROOT/scripts/nginx-config-lint.py" "$fx" "$name" "$MIN_UPLOAD_MB" --security-headers >/dev/null 2>&1; then
+    pass "header accept fixture $name: passes"
+  else
+    fail "header accept fixture $name: the check refused a valid config"
+  fi
+done
 
 # Valid nginx the lint must still accept: ")" right after a closing quote
 # (if ($x = "a")) outside the /api/ blocks, and a latin-1 byte in a comment.
