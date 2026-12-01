@@ -205,3 +205,17 @@ export const validateEnvironment = () => {
     missingOptional.forEach(key => console.warn(`   - ${key} (using default)`));
   }
 };
+
+// The display name the seed writes for the admin user: `ADMIN_DISPLAY_NAME`
+// when it is not empty after trimming, the admin's username otherwise. The
+// display name has no built-in default either, for the same reason the username
+// has none: a fixed name would be the same on every install, so a fresh install
+// shows its admin under its own login name. `username` is passed in already
+// trimmed (the seed resolves it first) and is returned as given.
+export const resolveAdminDisplayName = (
+  env: NodeJS.ProcessEnv,
+  username: string,
+): string => {
+  const displayName = env.ADMIN_DISPLAY_NAME?.trim();
+  return displayName || username;
+};

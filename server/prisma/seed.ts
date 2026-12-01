@@ -10,7 +10,7 @@ import {
   upsertAgentTasksMcpConnection,
   type McpConnectionClient,
 } from "../src/connectors/mcp/agentTasksSeed";
-import { decideAdminPasswordAction } from "../src/utils/env-validation";
+import { decideAdminPasswordAction, resolveAdminDisplayName } from "../src/utils/env-validation";
 
 const prisma = new PrismaClient();
 
@@ -74,7 +74,7 @@ async function main() {
   }
 
   // ── Admin user ──
-  const displayName = process.env.ADMIN_DISPLAY_NAME || "Lan";
+  const displayName = resolveAdminDisplayName(process.env, username); // ADMIN_DISPLAY_NAME, else the username
 
   // An existing user is only flagged as admin; a hash is needed (and the
   // password checked above) only when the user is created.
