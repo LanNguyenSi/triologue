@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Structural guards for the api container lifecycle:
-#   - docker-compose.yml api has `init: true` and a `stop_grace_period`, so
-#     `docker stop` reaches node (or the init shim) and the grace window is
-#     longer than the server.close() timeout of the shutdown handler
-#     (DEFAULT_CLOSE_TIMEOUT_MS, parsed from server/src/lib/shutdown.ts);
+#   - docker-compose.yml and docker-compose.dev.yml api have `init: true` and a
+#     `stop_grace_period`, so `docker stop` reaches node (or the init shim) and
+#     the grace window is longer than the server.close() timeout of the shutdown
+#     handler (DEFAULT_CLOSE_TIMEOUT_MS, parsed from server/src/lib/shutdown.ts);
+#   - the api healthcheck start_period in each compose file equals the image's
+#     HEALTHCHECK --start-period (server/Dockerfile), so the compose override
+#     does not silently shorten the start window the image asks for;
 #   - server/entrypoint.sh's last line is `exec node dist/index.js`, so node
 #     (not npm) is the long-running process that receives the signal;
 #   - docker-compose.yml api sets TRUST_PROXY_HOPS with the default 2 (Traefik
@@ -12,6 +15,9 @@
 #   - every Makefile wait-healthy.sh invocation lists triologue-redis, so a
 #     broken Redis fails `make status` (the api answers 200 "degraded" on a
 #     Redis outage on purpose, so the api healthcheck cannot catch it alone).
+# The api healthcheck in docker-compose.yml replaces the image HEALTHCHECK
+# entirely, so the start period must be repeated there; check_trust_proxy is
+# the one prod-only guard (the dev file sets no TRUST_PROXY_HOPS).
 # Negative controls run the same checks against mutated copies in a temp dir,
 # so a check weakened to always-true fails this script.
 #   bash scripts/compose-lifecycle.test.sh
@@ -21,6 +27,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE_FILE="$ROOT/docker-compose.yml"
+DEV_COMPOSE_FILE="$ROOT/docker-compose.dev.yml"
+DOCKERFILE="$ROOT/server/Dockerfile"
 ENTRYPOINT_FILE="$ROOT/server/entrypoint.sh"
 MAKEFILE="$ROOT/Makefile"
 SHUTDOWN_FILE="$ROOT/server/src/lib/shutdown.ts"
@@ -113,6 +121,25 @@ check_grace_vs_timeout() {
   fi
 }
 
+# The compose healthcheck replaces the image HEALTHCHECK entirely, so the api
+# start_period it repeats must not shorten the image's start window: it must
+# equal server/Dockerfile's --start-period (both parsed to seconds). The rule is
+# equality, so a shorter value (the bug) and a drifted longer value both fail.
+# Arguments: compose file, Dockerfile.
+check_start_period() {
+  local compose="$1" dockerfile="$2" compose_s image_s
+  compose_s="$(api_block "$compose" | sed -n 's/^      start_period: \([0-9]*\)s[[:space:]]*$/\1/p')"
+  image_s="$(sed -n 's/.*--start-period=\([0-9]*\)s.*/\1/p' "$dockerfile")"
+  if [ -z "$compose_s" ] || [ -z "$image_s" ]; then
+    echo "could not parse api start_period (\"$compose_s\") or Dockerfile --start-period (\"$image_s\")"
+    return 1
+  fi
+  if [ "$compose_s" -ne "$image_s" ]; then
+    echo "api start_period ${compose_s}s is not equal to the image --start-period ${image_s}s"
+    return 1
+  fi
+}
+
 # Runs a check against the real file and reports one PASS or one FAIL.
 guard() {
   local label="$1" out
@@ -126,7 +153,11 @@ guard() {
 
 guard "compose: api lifecycle keys" check_compose "$COMPOSE_FILE"
 guard "compose: stop_grace_period is longer than the close timeout" check_grace_vs_timeout "$COMPOSE_FILE" "$SHUTDOWN_FILE"
+guard "compose: api start_period matches the image HEALTHCHECK" check_start_period "$COMPOSE_FILE" "$DOCKERFILE"
 guard "compose: api trusts two proxy hops by default" check_trust_proxy "$COMPOSE_FILE"
+guard "compose.dev: api lifecycle keys" check_compose "$DEV_COMPOSE_FILE"
+guard "compose.dev: stop_grace_period is longer than the close timeout" check_grace_vs_timeout "$DEV_COMPOSE_FILE" "$SHUTDOWN_FILE"
+guard "compose.dev: api start_period matches the image HEALTHCHECK" check_start_period "$DEV_COMPOSE_FILE" "$DOCKERFILE"
 guard "entrypoint: exec node dist/index.js" check_entrypoint "$ENTRYPOINT_FILE"
 guard "makefile: status waits for all four containers" check_makefile "$MAKEFILE"
 
@@ -197,6 +228,50 @@ if out="$(check_makefile "$mut/Makefile-no-redis" 2>&1)"; then
   fail "control: makefile check passed a Makefile without triologue-redis"
 else
   pass "control: makefile check fails a Makefile without triologue-redis"
+fi
+
+# dev api lifecycle controls: the dev file is checked by the same guards as prod.
+sed '/^    init: true$/d' "$DEV_COMPOSE_FILE" > "$mut/compose-dev-no-init.yml"
+if out="$(check_compose "$mut/compose-dev-no-init.yml" 2>&1)"; then
+  fail "control: compose check passed the dev file without init: true"
+else
+  pass "control: compose check fails the dev file without init: true"
+fi
+
+sed '/^    stop_grace_period: /d' "$DEV_COMPOSE_FILE" > "$mut/compose-dev-no-grace.yml"
+if out="$(check_compose "$mut/compose-dev-no-grace.yml" 2>&1)"; then
+  fail "control: compose check passed the dev file without stop_grace_period"
+else
+  pass "control: compose check fails the dev file without stop_grace_period"
+fi
+
+sed 's/^    stop_grace_period: .*$/    stop_grace_period: 10s/' "$DEV_COMPOSE_FILE" > "$mut/compose-dev-short-grace.yml"
+if out="$(check_grace_vs_timeout "$mut/compose-dev-short-grace.yml" "$SHUTDOWN_FILE" 2>&1)"; then
+  fail "control: grace check passed a dev 10s stop_grace_period"
+else
+  pass "control: grace check fails a dev 10s stop_grace_period"
+fi
+
+# start period controls: the compose value must equal the image value.
+sed 's/^      start_period: 90s$/      start_period: 60s/' "$COMPOSE_FILE" > "$mut/compose-start-period-60.yml"
+if out="$(check_start_period "$mut/compose-start-period-60.yml" "$DOCKERFILE" 2>&1)"; then
+  fail "control: start period check passed a prod compose start_period of 60s"
+else
+  pass "control: start period check fails a prod compose start_period of 60s"
+fi
+
+sed 's/^      start_period: 90s$/      start_period: 60s/' "$DEV_COMPOSE_FILE" > "$mut/compose-dev-start-period-60.yml"
+if out="$(check_start_period "$mut/compose-dev-start-period-60.yml" "$DOCKERFILE" 2>&1)"; then
+  fail "control: start period check passed a dev compose start_period of 60s"
+else
+  pass "control: start period check fails a dev compose start_period of 60s"
+fi
+
+sed 's/--start-period=90s/--start-period=60s/' "$DOCKERFILE" > "$mut/Dockerfile-start-period-60"
+if out="$(check_start_period "$COMPOSE_FILE" "$mut/Dockerfile-start-period-60" 2>&1)"; then
+  fail "control: start period check passed an image --start-period of 60s against a 90s compose"
+else
+  pass "control: start period check fails an image --start-period of 60s against a 90s compose"
 fi
 
 echo ""
