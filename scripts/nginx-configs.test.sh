@@ -114,20 +114,22 @@ if [ "$seen" -ne "$EXPECTED_REJECT_FIXTURES" ]; then
   fail "expected $EXPECTED_REJECT_FIXTURES reject fixtures in scripts/fixtures/nginx-lint-reject, found $seen"
 fi
 
-# ── Security headers of the production frontend (nginx/traefik.conf) ─────
+# ── Security headers of the frontend configs (nginx/traefik.conf, client/nginx.conf) ─────
 # Every location that serves files from disk must send the three headers with
 # their exact value and `always`, computed with nginx's inheritance rule (a
 # location with an add_header of its own inherits none from the server level),
 # and no proxied location may add one of them (the upstream sets its own).
 # Each fixture breaks one part of that and the check must refuse it.
-rc=0
-out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$ROOT/nginx/traefik.conf" nginx/traefik.conf "$MIN_UPLOAD_MB" --security-headers)" || rc=$?
-[ -z "$out" ] || printf '%s\n' "$out"
-nfail="$(printf '%s\n' "$out" | grep -c '^FAIL:' || true)"
-fails=$((fails + nfail))
-if [ "$rc" -ne 0 ] && [ "$nfail" -eq 0 ]; then
-  fail "nginx/traefik.conf: security-header check exited $rc without a verdict"
-fi
+for hdr_cfg in nginx/traefik.conf client/nginx.conf; do
+  rc=0
+  out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$ROOT/$hdr_cfg" "$hdr_cfg" "$MIN_UPLOAD_MB" --security-headers)" || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  nfail="$(printf '%s\n' "$out" | grep -c '^FAIL:' || true)"
+  fails=$((fails + nfail))
+  if [ "$rc" -ne 0 ] && [ "$nfail" -eq 0 ]; then
+    fail "$hdr_cfg: security-header check exited $rc without a verdict"
+  fi
+done
 EXPECTED_HEADER_FIXTURES=14
 seen=0
 for fx in "$ROOT"/scripts/fixtures/nginx-headers-reject/*.conf; do

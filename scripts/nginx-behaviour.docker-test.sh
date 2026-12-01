@@ -12,12 +12,15 @@
 #      ?ft=<file token>, and the log drops the query whatever it holds);
 #      a request outside /api/files/ still logs its query, so the log check is
 #      not vacuous.
-# nginx/traefik.conf only, a third invariant:
+# nginx/traefik.conf and client/nginx.conf, a third invariant:
 #   3. every response from a location that serves the SPA from disk carries
 #      Strict-Transport-Security, X-Content-Type-Options and X-Frame-Options
 #      exactly once on the GET requests the script sends (404 included;
 #      nginx repeats `always` headers on a 416, which is not asserted), and a
 #      proxied location adds none of them (the upstream sends its own).
+#      client/nginx.conf also proves that .html and .js names under the
+#      proxied prefixes /gateway/, /byoa/ and /socket.io/ reach the upstream
+#      instead of being served from disk.
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test with the config copied to
@@ -260,13 +263,13 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     fail "non-files request did not log its query; the log check would be vacuous"
   fi
 
-  # 3. Security headers (the production frontend config only): files nginx
+  # 3. Security headers (the two frontend configs): files nginx
   # serves from disk carry the three headers, a proxied response carries none
   # from nginx (the stub upstream sets none, so any header here is nginx's).
   # / and /some/spa/route end in the .html location through the try_files
   # redirect to /index.html; /probe.txt is the request that location / itself
   # answers.
-  if [ "$rel" = "nginx/traefik.conf" ]; then
+  if [ "$rel" = "nginx/traefik.conf" ] || [ "$rel" = "client/nginx.conf" ]; then
     docker exec "$ngx" sh -c 'mkdir -p /usr/share/nginx/html/assets; echo "x" > /usr/share/nginx/html/assets/probe.js; echo "x" > /usr/share/nginx/html/probe.txt'
     local hpath hdrs name
     for hpath in / /index.html /probe.txt /some/spa/route /assets/probe.js /assets/missing.js; do
@@ -284,6 +287,27 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
       fail "GET /api/x carries a security header although the stub upstream sets none (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"
     else
       pass "GET /api/x carries no security header from nginx"
+    fi
+    # The TLS template keeps every regex location away from the proxied
+    # prefixes (^~): a .html or .js name under them must be proxied, not
+    # served from disk. /socket.io/ goes to the stub and echoes the request;
+    # /byoa/ and /gateway/ go to the gateway address on the docker host, which
+    # nothing answers on this private network, so a proxied request ends in
+    # 502 or 504, while a file served from disk would answer 200 or 404.
+    if [ "$rel" = "client/nginx.conf" ]; then
+      local ppath
+      body="$(req "$scheme://127.0.0.1/socket.io/x.js")"
+      case "$body" in
+        *"method=GET uri=/socket.io/x.js"*) pass "GET /socket.io/x.js reaches the upstream" ;;
+        *) fail "GET /socket.io/x.js did not reach the upstream (got: $body)" ;;
+      esac
+      for ppath in /gateway/x.html /byoa/x.html; do
+        code="$(status "$scheme://127.0.0.1$ppath")"
+        case "$code" in
+          502 | 504) pass "GET $ppath is proxied (gateway unreachable here, $code)" ;;
+          *) fail "GET $ppath answered $code, not a proxy error: it may be served from disk" ;;
+        esac
+      done
     fi
   fi
 
