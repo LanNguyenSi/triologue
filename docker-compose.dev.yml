@@ -63,10 +63,14 @@ services:
       context: ./server
       dockerfile: Dockerfile
     container_name: triologue-dev-api
+    init: true
     # Unprivileged runtime: the Dockerfile ends with USER node, port 3001 needs no
     # capability, and nothing the process execs (poppler, tesseract) may regain any.
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Longer than the 10 s server.close() timeout in the graceful shutdown
+    # handler (server/src/lib/shutdown.ts), so docker stop never kills it hard.
+    stop_grace_period: 20s
     env_file: .env
     environment:
       NODE_ENV: production
@@ -94,7 +98,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60s
+      start_period: 90s
     # No memory limit here on purpose; the reason is recorded with the api
     # service of docker-compose.yml (an unmeasured ceiling on a Node 22 process
     # also lowers V8's default heap ceiling).

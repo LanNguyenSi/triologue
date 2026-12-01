@@ -18,6 +18,23 @@ residual: a second server block in the same file (default_server, or an
 /api/ proxy_pass to a port the file itself listens on) is not modelled.
 Every check below is expressed on that tree.
 
+Second mode: nginx-config-lint.py <file> <label> <ignored> --security-headers
+checks the SPA locations of nginx/traefik.conf only. The third argument is a
+placeholder (the upload limit is not read in this mode). A location that
+serves files from disk (no proxy_pass, no return, and a root or alias of its
+own or a root at server level) must send Strict-Transport-Security,
+X-Content-Type-Options and X-Frame-Options exactly once, with the exact value
+and `always`; a proxied location must send none of them, counting what it
+inherits from the server level (nginx inherits add_header from a level only
+when the location sets none). The mode refuses, instead of guessing, shapes
+its inheritance model does not follow: a nested location, an add_header inside
+an if block, an include inside a server block, and an add_header outside any
+server block. Residuals: a location that only uses try_files or a default root
+(no root, alias or server-level root) is not seen as serving from disk,
+responses nginx generates itself (redirects, 502) are not checked, a second
+server block shares the same rules, and the real response headers are only
+proven by scripts/nginx-behaviour.docker-test.sh for its fixed paths.
+
 Prints one "PASS: ..." or "FAIL: ..." line per check; exit 1 if any FAIL.
 """
 import re
@@ -382,9 +399,113 @@ def check(rel, root, min_mb):
         ok("%s: access log stays on" % rel)
 
 
+REQUIRED_HEADERS = {
+    "strict-transport-security": "max-age=15552000; includeSubDomains",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN",
+}
+
+
+def effective_headers(server, loc):
+    """add_header directives that apply to a location: its own, or, when it
+    has none, the server level's (nginx inherits add_header only from a level
+    that sets none)."""
+    own = loc.direct("add_header")
+    return own if own else server.direct("add_header")
+
+
+def with_ancestors(node, chain=()):
+    """Yield (descendant, ancestors) for every node below `node`."""
+    for c in node.children:
+        yield c, chain + (node,)
+        yield from with_ancestors(c, chain + (node,))
+
+
+def unmodelled_shapes(rel, root):
+    """FAIL lines for config shapes the inheritance model below does not
+    follow; returns True when any was found. The check refuses them instead
+    of guessing, because each one lets nginx send (or drop) a header in a way
+    the model would not see."""
+    found = False
+    for d, anc in with_ancestors(root):
+        names = [a.name for a in anc]
+        if d.name == "add_header" and "server" not in names:
+            bad("%s: add_header outside any server block (line %d), nginx would inherit it into every location that sets none of its own, proxied ones included"
+                % (rel, d.line))
+            found = True
+        if d.name == "location" and d.is_block and "location" in names:
+            bad("%s: nested location %s (line %d), its headers and inheritance are not modelled"
+                % (rel, " ".join(d.args), d.line))
+            found = True
+        if d.name == "if" and d.is_block and d.deep("add_header"):
+            bad("%s: add_header inside an if block (line %d), a matching request changes the headers and the model does not follow it"
+                % (rel, d.line))
+            found = True
+        if d.name == "include" and "server" in names:
+            bad("%s: include inside a server block (line %d), the included file is not read and may add or drop headers"
+                % (rel, d.line))
+            found = True
+    return found
+
+
+def check_security_headers(rel, root):
+    """Every location that serves files from disk must send the three
+    security headers with their exact value and `always`, and no location that
+    proxies may send any of them (the upstream sets its own, a second
+    add_header would duplicate the header). A location counts as serving from
+    disk when it neither proxies (proxy_pass) nor answers itself (return) and
+    has a root or alias of its own or inherits a root from the server level.
+    Config shapes the model does not follow are refused (unmodelled_shapes)."""
+    servers = [d for d in root.walk() if d.name == "server" and d.is_block]
+    if not servers:
+        bad("%s: no server block to check security headers in" % rel)
+        return
+    unmodelled_shapes(rel, root)
+    served = 0
+    for srv in servers:
+        server_root = bool(srv.direct("root"))
+        for loc in [d for d in srv.children if d.name == "location" and d.is_block]:
+            hdrs = {}
+            for h in effective_headers(srv, loc):
+                if h.args:
+                    hdrs.setdefault(h.args[0].lower(), []).append(h)
+            where = "location %s" % " ".join(loc.args)
+            if loc.direct("proxy_pass"):
+                extra = sorted(set(hdrs) & set(REQUIRED_HEADERS))
+                if extra:
+                    bad("%s: proxied %s sets %s, which duplicates the header the upstream sends"
+                        % (rel, where, ", ".join(extra)))
+                else:
+                    ok("%s: proxied %s sets none of the security headers" % (rel, where))
+            elif loc.direct("return"):
+                continue
+            elif loc.direct("root") or loc.direct("alias") or server_root:
+                served += 1
+                for name, value in REQUIRED_HEADERS.items():
+                    found = hdrs.get(name, [])
+                    good = [h for h in found if h.args[1:] == [value, "always"]]
+                    if len(found) == 1 and good:
+                        ok("%s: %s sends %s with always" % (rel, where, name))
+                    else:
+                        bad("%s: %s (line %d) does not send %s exactly once as '%s' with always (a location with any add_header of its own inherits none from the server level)"
+                            % (rel, where, loc.line, name, value))
+    if served == 0:
+        bad("%s: no location serves files from disk, nothing serves the SPA" % rel)
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[4] == "--security-headers":
+        path, rel = sys.argv[1], sys.argv[2]
+        try:
+            with open(path, encoding="latin-1") as fh:
+                root = parse(fh.read())
+        except ParseError as e:
+            bad("%s: cannot parse as nginx syntax: %s" % (rel, e))
+            return 1
+        check_security_headers(rel, root)
+        return 1 if fails else 0
     if len(sys.argv) != 4:
-        print("usage: nginx-config-lint.py <file> <label> <min-upload-mb>", file=sys.stderr)
+        print("usage: nginx-config-lint.py <file> <label> <min-upload-mb> | <file> <label> <ignored> --security-headers", file=sys.stderr)
         return 2
     path, rel, min_mb = sys.argv[1], sys.argv[2], int(sys.argv[3])
     try:

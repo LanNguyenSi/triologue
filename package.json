@@ -9,7 +9,7 @@
     "client:dev": "cd client && npm run dev",
     "build": "cd client && npm run build && cd ../server && npm run build",
     "start": "cd server && npm start",
-    "deploy": "docker compose up -d --build",
+    "deploy": "make deploy",
     "test": "cd client && npx vitest run && cd ../server && npm test",
     "lint": "eslint .",
     "format": "prettier --write \"**/*.{js,jsx,ts,tsx,json,css,md}\""
