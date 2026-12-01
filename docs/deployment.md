@@ -10,6 +10,11 @@ make up         # docker compose up -d (production)
 make deploy     # backup, build, update, then wait for health (status)
 ```
 
+`npm run deploy` is that same path: the root npm script runs `make deploy`, and
+`scripts/package-scripts.test.sh` (run in CI) fails when `scripts.deploy` is
+anything other than absent or exactly `make deploy`. The guard checks only that
+key: it does not cover `predeploy`/`postdeploy` hooks or other root scripts.
+
 `make deploy` runs `backup`, `build` and `update` in that order and stops at
 the first failure. `update` is `docker compose up -d` without a preceding
 `down`: Compose recreates only the services whose image or configuration
@@ -98,7 +103,10 @@ that the `frontend` service joins for TLS termination, and it does not
 publish the frontend port directly. Create that network once per host
 (`docker network create traefik`) and have a Traefik instance attached to it
 before running `make up`; the compose file carries the Traefik router labels
-for the default domain (`opentriologue.ai`). For local development without
+for the default domain (`opentriologue.ai`). The frontend nginx
+(`nginx/traefik.conf`) sets `Strict-Transport-Security`, `X-Content-Type-Options`
+and `X-Frame-Options` on the SPA responses it serves from disk, and the api
+sets its own on `/api` responses, so no header is sent twice. For local development without
 Traefik, use `make dev` or `make dev-full` (`docker-compose.dev.yml`) instead;
 that file is its own compose project (`name: triologue-dev`) with its own
 container names (`triologue-dev-*`), network (`triologue-dev-network`) and
@@ -400,8 +408,8 @@ compose build in `pre_update`, because that hook runs on the old tree.
 The nginx proxy configs (`client/nginx.conf`, `client/nginx.default.conf`,
 `nginx/traefik.conf`, `nginx/dev.conf`) are checked structurally by
 `scripts/nginx-configs.test.sh` and at runtime, in a real nginx, by
-`scripts/nginx-behaviour.docker-test.sh` (upload limit and file-token
-logging); CI runs both.
+`scripts/nginx-behaviour.docker-test.sh` (upload limit, file-token
+logging and security headers); CI runs both.
 
 ## Backups
 

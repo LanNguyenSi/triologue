@@ -2,7 +2,7 @@
 # Behavioural test of the four nginx proxy configs against a real nginx.
 # scripts/nginx-configs.test.sh checks the configs structurally (fast, no
 # daemon); this script runs each one in the nginx image client/Dockerfile uses
-# and proves the two invariants at runtime:
+# and proves these invariants at runtime:
 #   1. a 10 MB body to /api/ is let through and a 13 MB body gets 413
 #      (client_max_body_size 12m in location ^~ /api/),
 #   2. GET and POST /api/files/<x> with a secret in the query never put the
@@ -12,6 +12,12 @@
 #      ?ft=<file token>, and the log drops the query whatever it holds);
 #      a request outside /api/files/ still logs its query, so the log check is
 #      not vacuous.
+# nginx/traefik.conf only, a third invariant:
+#   3. every response from a location that serves the SPA from disk carries
+#      Strict-Transport-Security, X-Content-Type-Options and X-Frame-Options
+#      exactly once on the GET requests the script sends (404 included;
+#      nginx repeats `always` headers on a 416, which is not asserted), and a
+#      proxied location adds none of them (the upstream sends its own).
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test with the config copied to
@@ -252,6 +258,33 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     pass "non-files request still logs its query (log check not vacuous)"
   else
     fail "non-files request did not log its query; the log check would be vacuous"
+  fi
+
+  # 3. Security headers (the production frontend config only): files nginx
+  # serves from disk carry the three headers, a proxied response carries none
+  # from nginx (the stub upstream sets none, so any header here is nginx's).
+  # / and /some/spa/route end in the .html location through the try_files
+  # redirect to /index.html; /probe.txt is the request that location / itself
+  # answers.
+  if [ "$rel" = "nginx/traefik.conf" ]; then
+    docker exec "$ngx" sh -c 'mkdir -p /usr/share/nginx/html/assets; echo "x" > /usr/share/nginx/html/assets/probe.js; echo "x" > /usr/share/nginx/html/probe.txt'
+    local hpath hdrs name
+    for hpath in / /index.html /probe.txt /some/spa/route /assets/probe.js /assets/missing.js; do
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1$hpath" | tr -d '\r')"
+      for name in "Strict-Transport-Security: max-age=15552000; includeSubDomains" "X-Content-Type-Options: nosniff" "X-Frame-Options: SAMEORIGIN"; do
+        if [ "$(printf '%s\n' "$hdrs" | grep -c -i -x -F "$name")" = 1 ]; then
+          pass "GET $hpath carries '$name' once"
+        else
+          fail "GET $hpath does not carry '$name' exactly once (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"
+        fi
+      done
+    done
+    hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/api/x" | tr -d '\r')"
+    if printf '%s\n' "$hdrs" | grep -q -i -E '^(strict-transport-security|x-content-type-options|x-frame-options):'; then
+      fail "GET /api/x carries a security header although the stub upstream sets none (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"
+    else
+      pass "GET /api/x carries no security header from nginx"
+    fi
   fi
 
   cleanup

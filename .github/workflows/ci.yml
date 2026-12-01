@@ -134,6 +134,9 @@ jobs:
       - name: Relay config shape test
         run: bash scripts/relay-config.test.sh
 
+      - name: Package scripts test
+        run: bash scripts/package-scripts.test.sh
+
       - name: Compose port binding test
         run: bash scripts/compose-ports.test.sh docker-compose.yml
 

@@ -114,6 +114,49 @@ if [ "$seen" -ne "$EXPECTED_REJECT_FIXTURES" ]; then
   fail "expected $EXPECTED_REJECT_FIXTURES reject fixtures in scripts/fixtures/nginx-lint-reject, found $seen"
 fi
 
+# ── Security headers of the production frontend (nginx/traefik.conf) ─────
+# Every location that serves files from disk must send the three headers with
+# their exact value and `always`, computed with nginx's inheritance rule (a
+# location with an add_header of its own inherits none from the server level),
+# and no proxied location may add one of them (the upstream sets its own).
+# Each fixture breaks one part of that and the check must refuse it.
+rc=0
+out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$ROOT/nginx/traefik.conf" nginx/traefik.conf "$MIN_UPLOAD_MB" --security-headers)" || rc=$?
+[ -z "$out" ] || printf '%s\n' "$out"
+nfail="$(printf '%s\n' "$out" | grep -c '^FAIL:' || true)"
+fails=$((fails + nfail))
+if [ "$rc" -ne 0 ] && [ "$nfail" -eq 0 ]; then
+  fail "nginx/traefik.conf: security-header check exited $rc without a verdict"
+fi
+EXPECTED_HEADER_FIXTURES=14
+seen=0
+for fx in "$ROOT"/scripts/fixtures/nginx-headers-reject/*.conf; do
+  [ -f "$fx" ] || continue
+  seen=$((seen + 1))
+  name="$(basename "$fx" .conf)"
+  rc=0
+  out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$fx" "$name" "$MIN_UPLOAD_MB" --security-headers 2>&1)" || rc=$?
+  if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q '^FAIL:'; then
+    pass "header fixture $name: refused"
+  else
+    fail "header fixture $name: the check did not refuse a config with missing or duplicated security headers (exit $rc)"
+  fi
+done
+if [ "$seen" -ne "$EXPECTED_HEADER_FIXTURES" ]; then
+  fail "expected $EXPECTED_HEADER_FIXTURES header fixtures in scripts/fixtures/nginx-headers-reject, found $seen"
+fi
+
+# Valid configs the security-header check must still accept.
+for fx in "$ROOT"/scripts/fixtures/nginx-headers-accept/*.conf; do
+  [ -f "$fx" ] || { fail "no header accept fixture found"; continue; }
+  name="$(basename "$fx" .conf)"
+  if python3 "$ROOT/scripts/nginx-config-lint.py" "$fx" "$name" "$MIN_UPLOAD_MB" --security-headers >/dev/null 2>&1; then
+    pass "header accept fixture $name: passes"
+  else
+    fail "header accept fixture $name: the check refused a valid config"
+  fi
+done
+
 # Valid nginx the lint must still accept: ")" right after a closing quote
 # (if ($x = "a")) outside the /api/ blocks, and a latin-1 byte in a comment.
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-accept/*.conf; do
