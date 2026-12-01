@@ -52,7 +52,7 @@ const READS = new Set([
 // Write-argument keys whose values are safe to print (flags, roles, statuses):
 // they never hold a secret, and they are what a create-only check pins.
 const VALUE_KEYS = new Set([
-  'isAdmin', 'isActive', 'canTriggerAI', 'userType', 'status', 'trustLevel', 'role',
+  'isAdmin', 'isActive', 'canTriggerAI', 'userType', 'status', 'trustLevel', 'role', 'displayName',
 ]);
 const csv = value => (value || '').split(',').map(name => name.trim()).filter(Boolean);
 const existingUsernames = new Set(csv(process.env.FAKE_EXISTING_USERNAMES));

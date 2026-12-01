@@ -11,8 +11,9 @@
  *   4. set ADMIN_DISPLAY_NAME: it wins over the username
  *   5. set with surrounding whitespace: the trimmed value wins
  *   6. the username is returned as given (the caller already trimmed it)
- *   7. seed.ts source pin: the seed calls the helper and no longer hard-codes
- *      a display name (the seed has no unit harness of its own)
+ *   7. seed.ts source pin: the seed calls the helper with process.env and the
+ *      trimmed username, and holds no hard-coded display name (second guard
+ *      next to the behavioural test seed-admin-display-name.test.ts)
  */
 import fs from 'fs';
 import path from 'path';
@@ -61,8 +62,8 @@ describe('seed.ts uses the helper', () => {
   const seedPath = path.resolve(__dirname, '../../prisma/seed.ts');
   const seed = fs.readFileSync(seedPath, 'utf8');
 
-  it('resolves the display name through resolveAdminDisplayName', () => {
-    expect(seed).toContain('resolveAdminDisplayName(');
+  it('calls resolveAdminDisplayName with process.env and the trimmed username', () => {
+    expect(seed).toContain('resolveAdminDisplayName(process.env, username)');
   });
 
   it('contains no hard-coded display name fallback', () => {

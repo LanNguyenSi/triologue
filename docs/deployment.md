@@ -276,7 +276,8 @@ defaults to `invite` (`REGISTRATION_MODE`): log in as the seeded admin and
 create invite codes for other users on the admin page. On a production host,
 set `CLIENT_URL` in `.env` to the public origin too (`.env.example` ships it
 commented out): it is the origin the api trusts for CORS, and while it is unset
-the api serves `http://localhost:4000` and logs one startup warning about it.
+the api allows only `http://localhost:4000` as CORS origin and logs one startup
+warning about it.
 
 ### What runs where
 
