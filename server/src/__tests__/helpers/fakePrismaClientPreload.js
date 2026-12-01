@@ -26,7 +26,7 @@
 //                                      (token, passwordHash) cannot leak through this line
 //   FAKE_FIELD model=<model> method=<method> path=<data|create|update> key=<k> value=<v>
 //                                      the same fields again, one line each, but only for
-//                                      the non-secret VALUE_KEYS (roles, flags, statuses)
+//                                      the non-secret VALUE_KEYS (roles, flags, statuses, display name)
 //   FAKE_CLIENT_CALL <method>          every client-level `$` call except $connect/$disconnect
 //   FAKE_CREATED_USER=<username>       every user the seed creates (a username is not secret)
 //   FAKE_PASSWORD_WRITE model=<model> method=<method> path=<dotted path> matches=<true|false|invalid>
@@ -49,7 +49,8 @@ const bcrypt = require('bcryptjs');
 const READS = new Set([
   'findUnique', 'findUniqueOrThrow', 'findFirst', 'findFirstOrThrow', 'findMany', 'count', 'aggregate', 'groupBy',
 ]);
-// Write-argument keys whose values are safe to print (flags, roles, statuses):
+// Write-argument keys whose values are safe to print (flags, roles, statuses,
+// and the free-text display name):
 // they never hold a secret, and they are what a create-only check pins.
 const VALUE_KEYS = new Set([
   'isAdmin', 'isActive', 'canTriggerAI', 'userType', 'status', 'trustLevel', 'role', 'displayName',
