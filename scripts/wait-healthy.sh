@@ -9,7 +9,7 @@
 #
 # It backs `make status` (and so `make restart` and `make deploy`): a deploy
 # must not print a success line, nor unblock the next `make deploy` step, until
-# the containers are actually up. The api healthcheck alone carries a 60s
+# the containers are actually up. The api healthcheck alone carries a 90s
 # start period, so the old fixed `sleep 15` was too short to be honest.
 #
 # The verdict reads the run state (.State.Status) first and the healthcheck

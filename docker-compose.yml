@@ -110,7 +110,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60s
+      start_period: 90s
     # No memory limit here on purpose. An unmeasured ceiling on a Node 22 process
     # also lowers V8's default heap ceiling to about half of it, so a low cap can
     # turn ordinary load into heap or OOM exits. Add one only with a measured
