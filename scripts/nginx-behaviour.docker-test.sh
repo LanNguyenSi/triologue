@@ -18,9 +18,11 @@
 #      exactly once on the GET requests the script sends (404 included;
 #      nginx repeats `always` headers on a 416, which is not asserted), and a
 #      proxied location adds none of them (the upstream sends its own).
-#      client/nginx.conf also proves that .html and .js names under the
-#      proxied prefixes /gateway/, /byoa/ and /socket.io/ reach the upstream
-#      instead of being served from disk.
+#      client/nginx.conf also proves that /socket.io/x.html and /socket.io/x.js
+#      reach the upstream, that /gateway/x.html and /byoa/x.html are proxied
+#      (not served from disk), that a missing .html file falls back to the SPA
+#      shell with the three headers, and that a root file outside /assets/
+#      carries no immutable Cache-Control.
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test with the config copied to
@@ -296,11 +298,29 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     # 502 or 504, while a file served from disk would answer 200 or 404.
     if [ "$rel" = "client/nginx.conf" ]; then
       local ppath
-      body="$(req "$scheme://127.0.0.1/socket.io/x.js")"
-      case "$body" in
-        *"method=GET uri=/socket.io/x.js"*) pass "GET /socket.io/x.js reaches the upstream" ;;
-        *) fail "GET /socket.io/x.js did not reach the upstream (got: $body)" ;;
-      esac
+      for ppath in /socket.io/x.js /socket.io/x.html; do
+        body="$(req "$scheme://127.0.0.1$ppath")"
+        case "$body" in
+          *"method=GET uri=$ppath"*) pass "GET $ppath reaches the upstream" ;;
+          *) fail "GET $ppath did not reach the upstream (got: $body)" ;;
+        esac
+      done
+      # A missing .html name falls back to the SPA shell (200), as in
+      # nginx/traefik.conf, with the three headers once.
+      docker exec "$ngx" sh -c 'echo "SPA-SHELL" > /usr/share/nginx/html/index.html'
+      body="$(req "$scheme://127.0.0.1/missing.html")"
+      code="$(status "$scheme://127.0.0.1/missing.html")"
+      if [ "$code" = 200 ] && [ "$body" = "SPA-SHELL" ]; then pass "GET /missing.html falls back to the SPA shell (200)"; else fail "GET /missing.html answered $code with body '$body' (want 200 and the SPA shell)"; fi
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/missing.html" | tr -d '\r')"
+      for name in "Strict-Transport-Security: max-age=15552000; includeSubDomains" "X-Content-Type-Options: nosniff" "X-Frame-Options: SAMEORIGIN"; do
+        if [ "$(printf '%s\n' "$hdrs" | grep -c -i -x -F "$name")" = 1 ]; then pass "GET /missing.html carries '$name' once"; else fail "GET /missing.html does not carry '$name' exactly once"; fi
+      done
+      # Only /assets/ is cached as immutable; a root file is not.
+      docker exec "$ngx" sh -c 'echo "x" > /usr/share/nginx/html/favicon.svg'
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/favicon.svg" | tr -d '\r')"
+      if printf '%s\n' "$hdrs" | grep -q -i '^cache-control:.*immutable'; then fail "GET /favicon.svg carries an immutable Cache-Control (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"; else pass "GET /favicon.svg carries no immutable Cache-Control"; fi
+      hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/assets/probe.js" | tr -d '\r')"
+      if printf '%s\n' "$hdrs" | grep -q -i '^cache-control:.*immutable'; then pass "GET /assets/probe.js is cached as immutable"; else fail "GET /assets/probe.js carries no immutable Cache-Control"; fi
       for ppath in /gateway/x.html /byoa/x.html; do
         code="$(status "$scheme://127.0.0.1$ppath")"
         case "$code" in
