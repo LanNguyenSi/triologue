@@ -273,7 +273,10 @@ set, refreshes the `agent-tasks` connection's URL and token. The sample
 agents are create-only: the seed never resets them, their tokens or their
 room memberships (see the list above). Registration
 defaults to `invite` (`REGISTRATION_MODE`): log in as the seeded admin and
-create invite codes for other users on the admin page.
+create invite codes for other users on the admin page. On a production host,
+set `CLIENT_URL` in `.env` to the public origin too (`.env.example` ships it
+commented out): it is the origin the api trusts for CORS, and while it is unset
+the api serves `http://localhost:4000` and logs one startup warning about it.
 
 ### What runs where
 
