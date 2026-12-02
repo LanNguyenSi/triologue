@@ -37,7 +37,7 @@ deliberately do not duplicate them.
   and the since-closed list-scoping gap (946fa940, PR #180).
 - [Room and message lifecycle](room-message-lifecycle.md), two divergent
   message read paths, soft-delete asymmetry, membership gating, and the
-  since-closed status-literal drift bug (19e744b4, PR #184).
+  since-closed status-literal drift bug (PR #184, commit 8f23e23).
 - [Self-deletion data retention](self-delete-data-retention.md), what
   `DELETE /api/auth/me` removes, anonymises and keeps, with the reason per
   kept item, including the opt-in message deletion.

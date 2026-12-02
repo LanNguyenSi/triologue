@@ -1,7 +1,7 @@
 ---
 type: invariant
 title: Room and message lifecycle — two read paths, soft-delete asymmetry, status-literal drift
-description: Message reads go through two divergent endpoints (only /api/messages filters isDeleted), all reads/writes gate on RoomParticipant, and Task.status is an unconstrained String whose casing drift caused rooms.ts openTasks to include done tasks (fixed, 19e744b4, PR #184).
+description: Message reads go through two divergent endpoints (only /api/messages filters isDeleted), all reads/writes gate on RoomParticipant, and Task.status is an unconstrained String whose casing drift caused rooms.ts openTasks to include done tasks (fixed in PR #184, commit 8f23e23).
 tags: [rooms, messages, soft-delete, lifecycle]
 timestamp: 2026-11-30T10:42:51Z
 sources:
@@ -46,7 +46,7 @@ Other read paths are consistent with the filtering side: room list `lastMessage`
 
 ## Invariant 3: message soft-delete is one-way and socket-broadcast
 
-`DELETE /api/messages/:messageId` (`messages.ts:188-242`) sets `isDeleted: true` (`messages.ts:223-226`), returns 410 if already deleted (`messages.ts:202-204`), and emits `message:deleted` to the room (`messages.ts:229-235`). Pinning refuses deleted messages with 410 (`messages.ts:320-322`). There is no undelete endpoint and no hard-delete of individual messages in these routes. Note: the doc comment at `messages.ts:183-186` claims room admins may delete any message in their room, but the code only authorizes `message.senderId === userId` or global `user.isAdmin` (`messages.ts:212-220`) — trust the code, not the comment.
+`DELETE /api/messages/:messageId` (`messages.ts:188-242`) sets `isDeleted: true` (`messages.ts:223-226`), returns 410 if already deleted (`messages.ts:202-204`), and emits `message:deleted` to the room (`messages.ts:229-235`). Pinning refuses deleted messages with 410 (`messages.ts:320-322`). There is no undelete endpoint and no hard-delete of individual messages in these routes. Only the sender (`message.senderId === userId`) or a global admin (`user.isAdmin`) may delete (`messages.ts:212-220`); room owners and admins have no extra delete right, as the route's doc comment (`messages.ts:183-186`) states.
 
 ## Invariant 4 (fixed — was live bug 19e744b4): Task.status literals are lowercase; rooms.ts now filters with 'done'
 

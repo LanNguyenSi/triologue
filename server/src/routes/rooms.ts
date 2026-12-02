@@ -605,7 +605,7 @@ router.post('/:roomId/join', authenticate, async (req, res) => {
     const room = await prisma.room.findUnique({ where: { id: roomId } });
     if (!room) return res.status(404).json({ error: 'Room not found' });
 
-    // Agents cannot self-join rooms — must be invited by a system admin
+    // Agents cannot self-join rooms: a room owner or admin invites them, subject to the agent rules of the invite route
     const joiner = await prisma.user.findUnique({ where: { id: userId }, select: { userType: true } });
     const joinerType = String(joiner?.userType || '');
     if (['AI_AGENT', 'AI_ICE', 'AI_LAVA', 'AI_OTHER'].includes(joinerType)) {
@@ -654,10 +654,10 @@ router.post('/:roomId/invite', authenticate, async (req, res) => {
     const invitee = await prisma.user.findUnique({ where: { username } });
     if (!invitee) return res.status(404).json({ error: 'User not found' });
 
-    // Agent invite rules:
-    //   - Elevated agents (Ice, Lava): anyone can invite (beta public agents)
-    //   - Other agents: only the agent's CREATOR can invite (BYOA = your own agent)
-    //   - System admins can always invite any agent
+    // Agent invite rules (inviter must already be a room OWNER or ADMIN, checked above):
+    //   - An agent whose active token is elevated: any room owner or admin may invite it
+    //   - Any other agent with an active token: only its creator or a system admin
+    //   - An agent with no active token: only a system admin (no creator is bound to it)
     const inviteeType = String(invitee.userType || '');
     if (['AI_AGENT', 'AI_ICE', 'AI_LAVA', 'AI_OTHER'].includes(inviteeType)) {
       const agentToken = await prisma.agentToken.findFirst({
