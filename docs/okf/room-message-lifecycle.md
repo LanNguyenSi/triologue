@@ -3,7 +3,7 @@ type: invariant
 title: Room and message lifecycle — two read paths, soft-delete asymmetry, status-literal drift
 description: Message reads go through two divergent endpoints (only /api/messages filters isDeleted), all reads/writes gate on RoomParticipant, and Task.status is an unconstrained String whose casing drift caused rooms.ts openTasks to include done tasks (fixed in PR #184, commit 8f23e23).
 tags: [rooms, messages, soft-delete, lifecycle]
-timestamp: 2026-11-30T10:42:51Z
+timestamp: 2026-12-02T07:08:05Z
 sources:
   - server/src/routes/rooms.ts
   - server/src/routes/messages.ts
@@ -46,7 +46,7 @@ Other read paths are consistent with the filtering side: room list `lastMessage`
 
 ## Invariant 3: message soft-delete is one-way and socket-broadcast
 
-`DELETE /api/messages/:messageId` (`messages.ts:188-242`) sets `isDeleted: true` (`messages.ts:223-226`), returns 410 if already deleted (`messages.ts:202-204`), and emits `message:deleted` to the room (`messages.ts:229-235`). Pinning refuses deleted messages with 410 (`messages.ts:320-322`). There is no undelete endpoint and no hard-delete of individual messages in these routes. Only the sender (`message.senderId === userId`) or a global admin (`user.isAdmin`) may delete (`messages.ts:212-220`); room owners and admins have no extra delete right, as the route's doc comment (`messages.ts:183-186`) states.
+`DELETE /api/messages/:messageId` (`messages.ts:188-242`) sets `isDeleted: true` (`messages.ts:223-226`), returns 410 if already deleted (`messages.ts:202-204`), and emits `message:deleted` to the room (`messages.ts:229-235`). Pinning refuses deleted messages with 410 (`messages.ts:320-322`). There is no undelete endpoint and no hard-delete of individual messages in these routes. Only the sender (`message.senderId === userId`) or a global admin (`user.isAdmin`) may delete (`messages.ts:212-220`); room owners and admins have no extra delete right, as the route's doc comment (`messages.ts:183-186#"can delete any message"`) states.
 
 ## Invariant 4 (fixed — was live bug 19e744b4): Task.status literals are lowercase; rooms.ts now filters with 'done'
 
@@ -66,6 +66,6 @@ There is no shared constants module for `Task.status`; every call site retypes t
 
 - Lead placed the isDeleted filters in messages.ts at "~62,144"; verified at `messages.ts:62` and `:148`, plus a third at `:262` (pinned) the lead omitted.
 - Lead implied sender masking is the rooms.ts endpoint's deleted-user handling; verified, but the converse gap (primary `/api/messages` path does NO deleted-sender masking, `messages.ts:66-73`) was not in the leads and is a real asymmetry.
-- The comment block at `messages.ts:183-186` ("Room admins can delete any message in their room") does not match the code (`messages.ts:212-220`: sender or global admin only). Comment drift, not lead drift.
+- The comment block at `messages.ts:183-186#"can delete any message"` once said room admins could delete any message in their room; it now matches the code (`messages.ts:212-220`: sender or global admin only, room owners and admins have no extra delete right). That was comment drift, not lead drift.
 - All other leads verified as stated: no in-repo caller of `GET /api/rooms/:roomId/messages`; membership checks at `rooms.ts:430-441`, `messages.ts:27-32`, `socketService.ts:241-255`; no shared Task.status constants module.
 - 2026-07-16 re-verification (task de185997): the `'DONE'` vs lowercase mismatch at former `rooms.ts:216` (Invariant 4) is no longer current — PR #184 (commit `8f23e23`, 2026-07-13) fixed it to `'done'` at what is now `rooms.ts:251#"not: 'done'"`, with a regression test. Treat Invariant 4 as describing a closed bug, not a live one.
