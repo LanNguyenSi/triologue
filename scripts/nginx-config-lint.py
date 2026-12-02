@@ -13,7 +13,11 @@ here as they do to nginx. It is not a full nginx parser: inside the two
 /api/ blocks only an allow-list of directives is accepted, rewrite and
 error_page are refused anywhere in the file, if/return/set/break are refused
 at server level in the server that holds the /api/ blocks, an access_log path
-with a variable is refused, and anything it cannot parse fails. Known
+with a variable is refused, a proxied prefix location in a file that has a
+regex location must carry ^~ (a regex wins over a plain prefix, so
+location ~ \.html$ would take /socket.io/x.html off its proxy and serve it
+from disk; an exact match = and a named location @name are exempt), and
+anything it cannot parse fails. Known
 residual: a second server block in the same file (default_server, or an
 /api/ proxy_pass to a port the file itself listens on) is not modelled.
 Every check below is expressed on that tree.
@@ -398,6 +402,27 @@ def check(rel, root, min_mb):
         bad("%s: switches the access log off (line %d)" % (rel, offs[0].line))
     else:
         ok("%s: access log stays on" % rel)
+
+    # D: a proxied prefix location needs ^~ when the file has a regex
+    # location. nginx tests regex locations before a plain prefix match wins
+    # (an exact-match location and a ^~ prefix both win over every regex), so
+    # in a file that has a regex location a proxied prefix written without ^~
+    # loses every regex-matching path under it: location ~ \.html$ takes
+    # /socket.io/x.html or /gateway/x.html and serves it from disk (the SPA
+    # fallback) instead of proxying it.
+    regex_locs = [loc for loc in locs if loc.args and loc.args[0] in ("~", "~*")]
+    if regex_locs:
+        # A plain prefix has the path as its only argument; ^~, =, ~ and ~*
+        # come with a modifier, and a named location (@name) is only reached
+        # by an internal redirect, never matched against a request path.
+        plain = [loc for loc in locs
+                 if loc.direct("proxy_pass")
+                 and len(loc.args) == 1 and not loc.args[0].startswith("@")]
+        for loc in plain:
+            bad("%s: line %d: location %s proxies with a plain prefix while the file has a regex location (line %d); nginx tries a regex before a plain prefix wins, so the regex (for example location ~ \\.html$) takes a path like %sx.html off the proxy and serves it from disk, so the block must be written \"location ^~ %s\""
+                % (rel, loc.line, loc.args[0], regex_locs[0].line, loc.args[0], loc.args[0]))
+        if not plain:
+            ok("%s: every proxied prefix location uses ^~, no regex location can take a path away from it" % rel)
 
 
 REQUIRED_HEADERS = {

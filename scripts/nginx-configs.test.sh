@@ -23,6 +23,12 @@
 #     as location ~ \.html$ beats a plain prefix, so /api/files/x.html?ft=
 #     would be served as the SPA page and logged with the token); any other
 #     /api/ location header fails, and a missing block fails, never skips,
+#   - in a config that has a regex location, every proxied prefix location
+#     carries the ^~ modifier: nginx tries a regex before a plain prefix
+#     wins, so without ^~ a regex like location ~ \.html$ takes a matching
+#     path under the proxy prefix (/socket.io/x.html, /gateway/x.html) and
+#     serves it from disk instead of proxying it; an exact-match location
+#     (=) and a named location (@name) are exempt,
 #   - the files route has its own location ^~ /api/files/ with exactly one
 #     access_log directive (nginx writes to every access_log that applies),
 #     naming a log_format defined at the top level of the same file (these
@@ -88,15 +94,17 @@ done
 
 # ── Known bypasses must be refused ─────────────────────────────────────────
 # Each fixture is a copy of nginx/traefik.conf that nginx accepts but that
-# leaks the token into the access log or loses the body limit for some
-# requests (access_log only inside an if or a nested location, an include in
+# leaks the token into the access log, loses the body limit for some
+# requests or lets a regex location take a proxied path off its proxy
+# (access_log only inside an if or a nested location, an include in
 # the files block, a nested location with a smaller body limit, a "${" word
 # that hides directives from a naive tokenizer, a rewrite, try_files or
-# error_page that moves the request to another location). The lint must FAIL
-# each one.
+# error_page that moves the request to another location, a proxied prefix
+# without ^~). The lint must FAIL each one, and only for its own defect: every
+# fixture other than the two plain_prefix_* ones keeps the ^~ of the base config.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
 # crash is not a refusal), and the fixture set must not be empty.
-EXPECTED_REJECT_FIXTURES=14
+EXPECTED_REJECT_FIXTURES=16
 seen=0
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-reject/*.conf; do
   [ -f "$fx" ] || continue
@@ -160,7 +168,8 @@ for fx in "$ROOT"/scripts/fixtures/nginx-headers-accept/*.conf; do
 done
 
 # Valid nginx the lint must still accept: ")" right after a closing quote
-# (if ($x = "a")) outside the /api/ blocks, and a latin-1 byte in a comment.
+# (if ($x = "a")) outside the /api/ blocks, a latin-1 byte in a comment, and a
+# proxied exact-match and a proxied named location, which need no ^~.
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-accept/*.conf; do
   [ -f "$fx" ] || { fail "no accept fixture found"; continue; }
   name="$(basename "$fx" .conf)"
