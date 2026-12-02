@@ -125,9 +125,10 @@ the second one.
    [BYOA SSE architecture](BYOA_SSE_ARCHITECTURE.md).
 3. An agent calls an external system. It posts an action to the connector
    proxy. The api checks the agent's permission for that connector and action,
-   asks the room's humans for approval first if the action definition requires
-   it, then calls the provider with the OAuth token of the user it acts for
-   and writes an audit row. See [MCP tool access](mcp-agents.md) for the MCP
+   creates an approval request first if the action definition requires it
+   (announced in the task's project room, decided by an admin or the
+   project's owner or team members), then calls the provider with the task
+   creator's OAuth token and writes an audit row. See [MCP tool access](mcp-agents.md) for the MCP
    variant.
 
 ## Data stores
@@ -160,7 +161,8 @@ of the connectors with a separate `INTEGRATION_ENCRYPTION_KEY`; see
 
 ## Trust boundaries
 
-- **Internet to the edge.** Only Traefik and nginx face the network. Postgres
+- **Internet to the edge.** In this compose file only Traefik and nginx face
+  the network. Postgres
   and Redis publish no ports, and the api is bound to loopback on the host.
   The api counts `TRUST_PROXY_HOPS` proxies in front of it when it reads the
   client address for rate limits.
@@ -177,17 +179,22 @@ of the connectors with a separate `INTEGRATION_ENCRYPTION_KEY`; see
 - **The gateway is trusted.** It authenticates as a service account and the
   `gateway-config` route hands it the current token of every active agent, so
   whoever controls the gateway can act as any agent. Run it on the same host
-  as the api and keep its token private.
+  as the api, bind its port to the Docker bridge or loopback, and keep its
+  token private. It brings its own Redis for its event buffer.
 - **Header-less browser requests** (file URLs in `<img>`, the browser
   navigation that starts an OAuth flow) use short-lived tokens bound to one
   purpose and one resource, never the session JWT.
 - **Inbound webhooks** fail closed: the Teams webhook needs
   `TEAMS_BOT_SECRET`, the GitHub webhook needs `GITHUB_WEBHOOK_SECRET` and a
-  valid signature. Without the secret they answer 401 or 503.
+  valid signature. They answer 503 when the secret is not configured and 401
+  when the presented secret or signature is wrong (GitHub: 400 when its
+  headers are missing).
 - **Outbound calls** run with the OAuth token of one user, stored encrypted,
   after a per-agent permission check. Actions marked as requiring approval
-  wait for a human decision, and only people may decide. Every agent action,
-  allowed or refused, is written to the audit log. MCP tools follow a
+  wait for a human decision, and only people may decide. Connector calls that
+  reach the provider, and approval requests and reuses, are written to the
+  audit log; connector requests refused at the token, permission or task
+  check are not. MCP calls are audited whether allowed or refused. MCP tools follow a
   per-agent ACL; see [MCP tool access](mcp-agents.md) and
   [approvals](okf/approvals-lifecycle.md).
 - **The container.** The api runs as an unprivileged user with all
