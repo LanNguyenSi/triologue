@@ -182,7 +182,7 @@ router.get("/:roomId/search", authenticate, async (req, res) => {
  *
  * Permissions:
  *   - Message sender can delete their own messages
- *   - Room admins can delete any message in their room
+ *   - Room owners and admins have no extra delete right here
  *   - Triologue admins (isAdmin=true) can delete any message
  */
 router.delete("/:messageId", authenticate, async (req, res) => {
