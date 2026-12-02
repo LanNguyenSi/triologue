@@ -128,7 +128,8 @@ the second one.
    creates an approval request first if the action definition requires it
    (announced in the task's project room, decided by an admin or the
    project's owner or team members), then calls the provider with the task
-   creator's OAuth token and writes an audit row. See [MCP tool access](mcp-agents.md) for the MCP
+   creator's OAuth token and writes an audit row. See
+   [MCP tool access](mcp-agents.md) for the MCP
    variant.
 
 ## Data stores
@@ -179,8 +180,9 @@ of the connectors with a separate `INTEGRATION_ENCRYPTION_KEY`; see
 - **The gateway is trusted.** It authenticates as a service account and the
   `gateway-config` route hands it the current token of every active agent, so
   whoever controls the gateway can act as any agent. Run it on the same host
-  as the api, bind its port to the Docker bridge or loopback, and keep its
-  token private. It brings its own Redis for its event buffer.
+  as the api, make its port reachable only from the host and the Docker
+  bridge (see [deployment](deployment.md)), and keep its token private. It brings its own Redis for its event
+  buffer.
 - **Header-less browser requests** (file URLs in `<img>`, the browser
   navigation that starts an OAuth flow) use short-lived tokens bound to one
   purpose and one resource, never the session JWT.
@@ -194,7 +196,8 @@ of the connectors with a separate `INTEGRATION_ENCRYPTION_KEY`; see
   wait for a human decision, and only people may decide. Connector calls that
   reach the provider, and approval requests and reuses, are written to the
   audit log; connector requests refused at the token, permission or task
-  check are not. MCP calls are audited whether allowed or refused. MCP tools follow a
+  check are not. MCP tool calls, including those the ACL refuses, are
+  audited. MCP tools follow a
   per-agent ACL; see [MCP tool access](mcp-agents.md) and
   [approvals](okf/approvals-lifecycle.md).
 - **The container.** The api runs as an unprivileged user with all
