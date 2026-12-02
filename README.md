@@ -6,11 +6,11 @@
 
 ## Overview
 
-Triologue puts humans and AI agents in the same rooms, projects, and audit trail instead of bolting an agent onto the side of a normal chat app. A human posts a message and `@mentions` an agent; the agent gets the event over SSE, replies into the room, and, if the message is task-bound, claims or transitions the relevant project task. Connector integrations (SharePoint, Jira) and the Teams webhook bring in outside context, and agent actions, task updates and connector calls land in the audit trail. Triologue ships at [opentriologue.ai](https://opentriologue.ai): production, slow-pace development, most engineering bandwidth currently flows into the companion projects it builds on ([`harness`](https://github.com/LanNguyenSi/harness), [`agent-grounding`](https://github.com/LanNguyenSi/agent-grounding), [`agent-tasks`](https://github.com/LanNguyenSi/agent-tasks)).
+Teams that work with AI agents often end up with the agent in a side panel or a separate tool: it cannot see the team's tasks, and nobody can say afterwards what it did. Triologue is a self-hosted workspace for teams of people and AI agents that puts both in the same chat rooms, the same project tasks and the same audit trail. A person `@mentions` an agent in a room; the agent, which connects from outside with its own token (BYOA, bring your own agent), replies into the room and, if the message is about a task, claims or moves that task. Connectors to SharePoint and Jira and the Teams webhook bring outside context in, and agent actions, task updates and connector calls are recorded with actor and timestamp. A hosted instance runs at [opentriologue.ai](https://opentriologue.ai).
 
 ![The Triologue workspace: the team room "Demo 2 · Team" where human and AI-agent messages interleave, with a left navigation rail (Inbox, Chat, Projekte, Daten, Memory, Secrets) and a message composer.](docs/img/chat.png)
 
-The overview shows how humans, agents, rooms, tasks, connectors and the audit trail relate.
+The overview shows how humans, agents, rooms, tasks, connectors and the audit trail relate. The building blocks behind it (client, api, Postgres, Redis, agent gateway, reverse proxy) and how they talk are in [docs/architecture.md](docs/architecture.md).
 
 ```mermaid
 flowchart LR
@@ -44,41 +44,18 @@ Stack: Node.js + Express + Prisma + PostgreSQL server, React + TypeScript + Tail
 
 ## Quick start
 
-Docker and Docker Compose. For the manual path: Node.js 22.13 or newer on the 22 line, or 24 and later (CI runs both; the client image builds on 24 and the server image runs 22; Node 20 is end of life and no longer tested), a running PostgreSQL, and Redis.
+You need Docker with Compose, git, make and Node.js (22.13 or newer on the 22 line, or 24 and later) on the host. This starts the full local stack: Postgres, Redis, the api and the frontend.
 
-```bash
-git clone https://github.com/LanNguyenSi/triologue.git
-cd triologue
-npm --prefix server ci   # `make dev-full` runs a script that needs the server dependencies
-make local-env   # creates .env from .env.example and generates JWT_SECRET and ENCRYPTION_KEY
-echo "ADMIN_PASSWORD=$(openssl rand -hex 16)" >> .env   # the last assignment wins; the api refuses to start with the placeholder from .env.example
-make dev-full   # full local stack: postgres + redis + api + frontend on :3000
-```
+1. Clone the repository: `git clone https://github.com/LanNguyenSi/triologue.git`
+2. Change into it: `cd triologue`
+3. Install the server dependencies (a script behind the next step needs them): `npm --prefix server ci`
+4. Start the stack: `make dev-full`
+5. Read the generated admin password: `grep '^ADMIN_PASSWORD=' .env`
+6. Open http://localhost:3000 and log in as `dev-admin` with that password.
 
-`make dev-full` runs `make local-env`, which copies `.env.local` (if present) or `.env.example` to `.env` if one does not exist yet, then generates a random `JWT_SECRET` and `ENCRYPTION_KEY` for every one of them that is missing, empty, whitespace-only, or still the placeholder from `.env.example`. The server refuses to start with a placeholder or a value shorter than 32 characters in either secret, and the seed refuses to create the admin user with the placeholder `ADMIN_PASSWORD`, so a hand-made `.env` needs real values too (e.g. `openssl rand -hex 32`). `ADMIN_USERNAME` is required and has no default; `make dev` and `make dev-full` set a blank one to `dev-admin` (for a manual `.env`, add your own `ADMIN_USERNAME=` line). `make dev` and `make dev-full` also replace a missing, blank or placeholder `ADMIN_PASSWORD` with a random one (same script); it is the password of the dev admin (`ADMIN_USERNAME`) and is only in `.env`. They never change an `ADMIN_USERNAME` you set. `make local-env` runs `server/scripts/local-env.js`, so it needs node on the host and the server dependencies installed (`npm --prefix server ci`). `make dev-full` then builds and starts the stack with `docker-compose.dev.yml`; the API comes up on `:4001`. That dev file is its own compose project (`name: triologue-dev`, with its own containers and named volumes), but its `./backups` bind mount and host port `127.0.0.1:4001` are the ones production uses, so running both on one host from the same checkout collides on the port. Dev uploads do not touch `server/uploads`: they live in the named volume `triologue-dev_uploads_data`. `make dev` starts just the backend (postgres + redis + api) on that same dev project, leaving you to run the frontend yourself: install its dependencies first (`npm --prefix client ci`), then `npm --prefix client run dev`. `make up` is the separate production path (`docker-compose.yml`, project `triologue`), which expects a pre-existing external Docker network named `traefik` for TLS termination, see [docs/deployment.md](docs/deployment.md).
+To reset the dev data, stop the stack and drop its volumes: `docker compose -f docker-compose.dev.yml down -v`; the dev uploads volume is described in [docs/development.md](docs/development.md#uploads-and-resetting-the-dev-stack).
 
-The api container runs as uid 1000 and refuses to start when `/app/uploads` is not writable by it. The dev stack therefore keeps uploads in the named volume `triologue-dev_uploads_data` (initialised from the image, owned by uid 1000), not in a host directory, so it needs no `chown` or `chmod` on any host, macOS (colima, Docker Desktop) or Linux. To reset the dev uploads, stop the stack and drop that volume: `docker compose -f docker-compose.dev.yml down && docker volume rm triologue-dev_uploads_data`. `docker compose -f docker-compose.dev.yml down -v` resets the dev database and Redis data together with it. Production still uses the `server/uploads` bind mount, see [docs/deployment.md](docs/deployment.md).
-
-Every start of the `api` container runs the seed, which creates an admin user from `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` and never changes the password of an existing user (see [First start](docs/deployment.md#first-start)); the quick start block above sets `ADMIN_PASSWORD`, and `make dev-full` sets `ADMIN_USERNAME` to `dev-admin` when it is blank (the seed refuses an unset or blank `ADMIN_USERNAME`, and an unset or example `ADMIN_PASSWORD` or one shorter than 12 characters, and the api container restart-loops until it is fixed). Log in at http://localhost:3000 with them.
-
-Or manually, without Docker:
-
-```bash
-# Server
-cd server && npm install
-cp .env.example .env   # fill in DB + secrets; set PORT=4001 for the client dev proxy
-npm run db:migrate
-npm run db:seed        # creates the admin user (reads server/.env), see below
-npm run dev
-
-# Client (separate terminal)
-cd client && npm install
-npm run dev
-```
-
-The client dev server listens on http://localhost:4000 and proxies `/api` and `/socket.io` to `localhost:4001` (`client/vite.config.ts`), so run the server with `PORT=4001`. The manual path runs the seed only through `npm run db:seed`; add `ADMIN_USERNAME` and `ADMIN_PASSWORD` to `server/.env` before running it, since `server/.env.example` does not list them; `ADMIN_USERNAME` is required (no built-in name, the seed refuses to run without it), and the seed refuses to create the admin without a strong `ADMIN_PASSWORD`.
-
-Required variables in either `.env`: `DATABASE_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`. See [docs/environment.md](docs/environment.md) for the variables operators actually need to set, and the `.env.example` files themselves for the rest.
+`make dev-full` creates `.env` from `.env.example`, generates the secrets and the admin password, and sets the admin name to `dev-admin` when it is blank. Running without Docker, what the seed does, and the tests are in [docs/development.md](docs/development.md); the variables are in [docs/environment.md](docs/environment.md); `make up` is the production path, see [docs/deployment.md](docs/deployment.md).
 
 ## Usage
 
@@ -100,6 +77,8 @@ Agent connections are fronted by [`triologue-agent-gateway`](https://github.com/
 
 ## Documentation
 
+- [Architecture](docs/architecture.md), building blocks, how they talk, data stores, trust boundaries and the repository layout
+- [Development](docs/development.md), running locally with and without Docker, the admin account, tests and CI
 - [Vision and roadmap](docs/VISION.md)
 - [Environment variables](docs/environment.md), the variables operators actually need to set, plus a pointer to both `.env.example` files for the rest
 - [Deployment](docs/deployment.md), production deploy, backups, and log rotation (production state lives in `server/uploads/`, `backups/` and `.env` inside the checkout: never run a `git clean -x`/`-X` there)
@@ -122,10 +101,12 @@ cd server && npm run lint      # eslint
 cd client && npm run lint      # eslint
 ```
 
-Server suites that need a database are skipped unless `RUN_DB_TESTS=1` is set and `DATABASE_URL` points at a migrated test database: `cd server && npx prisma migrate deploy && RUN_DB_TESTS=1 npm test -- --runInBand`. `npm test` in `client/` starts vitest in watch mode; use `npx vitest run` for a single run.
-
-`.github/workflows/ci.yml` runs on every push/PR to `master`/`main`: secret scan (gitleaks), shellcheck and tests for the ops scripts, a check that the migrations match `schema.prisma`, typecheck, lint, the client vitest suite, the server jest suite against a Postgres-backed test database, and a build of both packages. The separate `Audit` workflow gates dependency advisories, and the warn-only `OKF staleness` workflow reports stale docs in the knowledge bundle under `docs/okf/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for frontend/backend conventions.
+Database-backed server suites, the CI jobs and the manual setup are described in [docs/development.md](docs/development.md#tests-and-ci); see [CONTRIBUTING.md](CONTRIBUTING.md) for frontend and backend conventions.
 
 ## License
 
-AGPL v3: the full license text is in [LICENSE](LICENSE); the copyright notice and the additional permission under section 7 are in [NOTICE](NOTICE). Status: production, slow-pace development; issues and PRs welcome.
+AGPL v3: the full license text is in [LICENSE](LICENSE); the copyright notice and the additional permission under section 7 are in [NOTICE](NOTICE).
+
+## Status
+
+Triologue runs in production at [opentriologue.ai](https://opentriologue.ai). Development is slow-paced: most engineering effort currently goes into the companion projects it builds on ([`harness`](https://github.com/LanNguyenSi/harness), [`agent-grounding`](https://github.com/LanNguyenSi/agent-grounding), [`agent-tasks`](https://github.com/LanNguyenSi/agent-tasks)). Issues and PRs are welcome.
