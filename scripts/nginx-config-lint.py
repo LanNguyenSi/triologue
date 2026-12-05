@@ -16,8 +16,10 @@ at server level in the server that holds the /api/ blocks, an access_log path
 with a variable is refused, a proxied prefix location in a file that has a
 regex location must carry ^~ (a regex wins over a plain prefix, so
 location ~ \.html$ would take /socket.io/x.html off its proxy and serve it
-from disk; an exact match = and a named location @name are exempt), and
-anything it cannot parse fails. Known
+from disk; the modifier is read spaced or joined (~x, ~*x, =x, ^~x), an
+exact match = and a named
+location @name are exempt, and a proxy_pass inside an if block of the
+location counts as proxying), and anything it cannot parse fails. Known
 residual: a second server block in the same file (default_server, or an
 /api/ proxy_pass to a port the file itself listens on) is not modelled.
 Every check below is expressed on that tree.
@@ -280,6 +282,42 @@ def split_pass(value):
     return m.group(1), m.group(2), m.group(3)
 
 
+def location_modifier(args):
+    """(modifier, path) for a location header. Reads nginx's spaced form
+    (["~", "x"]) and its joined forms (["~x"], ["~*x"], ["=x"], ["^~x"]), as
+    nginx's ngx_http_core_location does for a one-word header: a leading =, ^~,
+    ~* or ~ is the modifier. "@name" is a named location. modifier is one of
+    "", "=", "~", "~*", "^~", "@" ("" is a plain prefix)."""
+    if not args:
+        return "", ""
+    if len(args) >= 2 and args[0] in ("=", "~", "~*", "^~"):
+        return args[0], args[1]
+    head = args[0]
+    if head.startswith("@"):
+        return "@", head
+    if head.startswith("^~"):
+        return "^~", head[2:]
+    if head.startswith("~*"):
+        return "~*", head[2:]
+    if head.startswith("~") and not head.startswith("~*"):
+        return "~", head[1:]
+    if head.startswith("="):
+        return "=", head[1:]
+    return "", head
+
+
+def location_proxies(loc):
+    """True when the location proxies: a proxy_pass directly in it or inside
+    an if block of it, but not one inside a nested location (that location is
+    checked on its own)."""
+    for c in loc.children:
+        if c.name == "proxy_pass" and not c.is_block:
+            return True
+        if c.is_block and c.name != "location" and location_proxies(c):
+            return True
+    return False
+
+
 def check(rel, root, min_mb):
     locs = [d for d in root.walk() if d.name == "location" and d.is_block]
     api, files = [], []
@@ -410,17 +448,20 @@ def check(rel, root, min_mb):
     # loses every regex-matching path under it: location ~ \.html$ takes
     # /socket.io/x.html or /gateway/x.html and serves it from disk (the SPA
     # fallback) instead of proxying it.
-    regex_locs = [loc for loc in locs if loc.args and loc.args[0] in ("~", "~*")]
+    mods = [(loc,) + location_modifier(loc.args) for loc in locs]
+    regex_locs = [loc for loc, modifier, _ in mods if modifier in ("~", "~*")]
     if regex_locs:
-        # A plain prefix has the path as its only argument; ^~, =, ~ and ~*
-        # come with a modifier, and a named location (@name) is only reached
-        # by an internal redirect, never matched against a request path.
-        plain = [loc for loc in locs
-                 if loc.direct("proxy_pass")
-                 and len(loc.args) == 1 and not loc.args[0].startswith("@")]
+        # A plain prefix carries no modifier; ^~, =, ~ and ~* are read from
+        # the header whether written spaced or joined, and a named location
+        # (@name) is only reached by an internal redirect, never matched
+        # against a request path. A proxied prefix that holds its proxy_pass
+        # only inside an if block still counts as proxying.
+        plain = [loc for loc, modifier, _ in mods
+                 if modifier == "" and location_proxies(loc)]
         for loc in plain:
+            path = location_modifier(loc.args)[1]
             bad("%s: line %d: location %s proxies with a plain prefix while the file has a regex location (line %d); nginx tries a regex before a plain prefix wins, so the regex (for example location ~ \\.html$) takes a path like %sx.html off the proxy and serves it from disk, so the block must be written \"location ^~ %s\""
-                % (rel, loc.line, loc.args[0], regex_locs[0].line, loc.args[0], loc.args[0]))
+                % (rel, loc.line, " ".join(loc.args), regex_locs[0].line, path, path))
         if not plain:
             ok("%s: every proxied prefix location uses ^~, no regex location can take a path away from it" % rel)
 
@@ -449,29 +490,22 @@ def with_ancestors(node, chain=()):
 
 def unmodelled_shapes(rel, root):
     """FAIL lines for config shapes the inheritance model below does not
-    follow; returns True when any was found. The check refuses them instead
-    of guessing, because each one lets nginx send (or drop) a header in a way
-    the model would not see."""
-    found = False
+    follow. The check refuses them instead of guessing, because each one lets
+    nginx send (or drop) a header in a way the model would not see."""
     for d, anc in with_ancestors(root):
         names = [a.name for a in anc]
         if d.name == "add_header" and "server" not in names:
             bad("%s: add_header outside any server block (line %d), nginx would inherit it into every location that sets none of its own, proxied ones included"
                 % (rel, d.line))
-            found = True
         if d.name == "location" and d.is_block and "location" in names:
             bad("%s: nested location %s (line %d), its headers and inheritance are not modelled"
                 % (rel, " ".join(d.args), d.line))
-            found = True
         if d.name == "if" and d.is_block and d.deep("add_header"):
             bad("%s: add_header inside an if block (line %d), a matching request changes the headers and the model does not follow it"
                 % (rel, d.line))
-            found = True
         if d.name == "include" and "server" in names:
             bad("%s: include inside a server block (line %d), the included file is not read and may add or drop headers"
                 % (rel, d.line))
-            found = True
-    return found
 
 
 def check_security_headers(rel, root):

@@ -27,8 +27,10 @@
 #     carries the ^~ modifier: nginx tries a regex before a plain prefix
 #     wins, so without ^~ a regex like location ~ \.html$ takes a matching
 #     path under the proxy prefix (/socket.io/x.html, /gateway/x.html) and
-#     serves it from disk instead of proxying it; an exact-match location
-#     (=) and a named location (@name) are exempt,
+#     serves it from disk instead of proxying it; the modifier is read spaced
+#     or joined (location ~x, ~*x, =x, ^~x), a proxy_pass held only inside an if block of the
+#     location counts as proxying, and an exact-match location (=) and a
+#     named location (@name) are exempt,
 #   - the files route has its own location ^~ /api/files/ with exactly one
 #     access_log directive (nginx writes to every access_log that applies),
 #     naming a log_format defined at the top level of the same file (these
@@ -100,11 +102,14 @@ done
 # the files block, a nested location with a smaller body limit, a "${" word
 # that hides directives from a naive tokenizer, a rewrite, try_files or
 # error_page that moves the request to another location, a proxied prefix
-# without ^~). The lint must FAIL each one, and only for its own defect: every
-# fixture other than the two plain_prefix_* ones keeps the ^~ of the base config.
+# without ^~ (written spaced, with the modifier joined into the path such as
+# location ~x or ~*x, or holding its proxy_pass only inside an if block). The
+# lint must FAIL each one, and only for its own defect: every fixture other
+# than the plain_prefix_*, joined_* and if_scoped_proxy_* ones keeps the ^~
+# of the base config.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
 # crash is not a refusal), and the fixture set must not be empty.
-EXPECTED_REJECT_FIXTURES=16
+EXPECTED_REJECT_FIXTURES=19
 seen=0
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-reject/*.conf; do
   [ -f "$fx" ] || continue
@@ -169,7 +174,8 @@ done
 
 # Valid nginx the lint must still accept: ")" right after a closing quote
 # (if ($x = "a")) outside the /api/ blocks, a latin-1 byte in a comment, and a
-# proxied exact-match and a proxied named location, which need no ^~.
+# proxied exact-match and a proxied named location (spaced and with the =
+# modifier joined into the path), which need no ^~.
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-accept/*.conf; do
   [ -f "$fx" ] || { fail "no accept fixture found"; continue; }
   name="$(basename "$fx" .conf)"
