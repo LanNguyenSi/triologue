@@ -121,18 +121,20 @@ done
 # nested ^~ proxy reached only through a plain outer location, a plain
 # proxied prefix next to a nested regex in the same outer block, a plain
 # proxied prefix in a file whose only taker is a predicate location $name, or
-# a regex location nested directly inside the proxying location).
+# a regex or predicate location nested directly inside the proxying location,
+# or a plain proxy nested inside a predicate location).
 # The lint must FAIL each one, and only for its own defect: every fixture
 # other than the plain_prefix_*, joined_*, if_scoped_proxy_*,
 # nested_noregex_under_plain, nested_plain_under_noregex_with_nested_regex,
-# predicate_takes_plain_proxy and nested_regex_taker_under_noregex_proxy ones
-# keeps the ^~ of the base config.
+# predicate_takes_plain_proxy, nested_regex_taker_under_noregex_proxy,
+# nested_predicate_taker_under_noregex_proxy and proxy_nested_in_predicate
+# ones keeps the ^~ of the base config.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
-# crash is not a refusal), and the fixture set must not be empty. The four
+# crash is not a refusal), and the fixture set must not be empty. The six
 # fixtures that exercise the nested and predicate message branches must also
 # print a FAIL line with a substring of that branch's message, so the branch
 # that fired is pinned and not just the fact that some FAIL fired.
-EXPECTED_REJECT_FIXTURES=23
+EXPECTED_REJECT_FIXTURES=25
 seen=0
 
 # The distinguishing substring each of those fixtures' FAIL line must hold,
@@ -147,6 +149,10 @@ expected_fail_text() {
       printf 'predicate location' ;;
     nested_regex_taker_under_noregex_proxy)
       printf 'out of location ^~ /socket.io/' ;;
+    nested_predicate_taker_under_noregex_proxy)
+      printf 'directly holds nested taker location $is_static' ;;
+    proxy_nested_in_predicate)
+      printf 'which is no plain prefix' ;;
     *) return 1 ;;
   esac
 }
