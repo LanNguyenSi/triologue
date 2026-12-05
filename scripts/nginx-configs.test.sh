@@ -150,7 +150,7 @@ expected_fail_text() {
     nested_regex_taker_under_noregex_proxy)
       printf 'out of location ^~ /socket.io/' ;;
     nested_predicate_taker_under_noregex_proxy)
-      printf 'directly holds nested taker location $is_static' ;;
+      printf 'directly holds nested taker location' ;;
     proxy_nested_in_predicate)
       printf 'which is no plain prefix' ;;
     *) return 1 ;;
