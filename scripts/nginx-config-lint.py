@@ -308,8 +308,11 @@ def location_modifier(args):
 
 def location_proxies(loc):
     """True when the location proxies: a proxy_pass directly in it or inside
-    an if block of it, but not one inside a nested location (that location is
-    checked on its own)."""
+    an if block of it, but not one inside a nested location. A nested location
+    is checked on its own here, which does not match nginx (a ^~ on the nested
+    location does not stop a server-level regex when the outer prefix is
+    plain); --security-headers refuses nested locations, the default mode
+    does not."""
     for c in loc.children:
         if c.name == "proxy_pass" and not c.is_block:
             return True
