@@ -20,7 +20,11 @@ tries a regex or predicate before a plain prefix wins, so location ~ \.html$
 would take /socket.io/x.html off its proxy and serve it from disk, and a
 nested location is only reached through the one that holds it, so a plain
 outer prefix cannot hide a nested ^~ proxy and a nested regex or predicate
-takes a plain proxied prefix out of its outer block; the modifier is read
+takes a plain proxied prefix out of its outer block; the proxying location's
+own level counts as well, so a regex or predicate nested directly inside it
+takes every path it matches off its proxy whatever modifier that location
+carries, while an exact match = needs nothing at the levels above it, because
+nginx returns NGX_OK up the chain from it; the modifier is read
 spaced or joined (~x, ~*x, =x, ^~x), a one-word header starting with $ is a
 predicate location whose path is the variable name as written and a proxying
 one is never read as a plain prefix, an exact match = and a named
@@ -466,12 +470,19 @@ def check(rel, root, min_mb):
     # the chain member there (the location itself or its outer location) must
     # be ^~ or =, so a plain outer prefix cannot hide a nested ^~ proxy and a
     # nested regex or predicate cannot take a plain proxied prefix out of its
-    # outer block. A plain prefix carries no modifier; ^~, =, ~, ~* and $ are
-    # read from the header whether written spaced or joined, and a named
-    # location (@name) is only reached by an internal redirect, never matched
-    # against a request path. A proxying predicate location is a taker, not a
-    # plain prefix, and is never reported as one; a proxy_pass held only
-    # inside an if block still counts as proxying.
+    # outer block; the proxying location's own level is checked too, because
+    # it also starts with noregex=0, so a regex or predicate nested directly
+    # in it takes a matching path off its proxy and no modifier on the
+    # proxying location keeps it away; and an exact match = is exempt at the
+    # levels above it, because it returns NGX_OK up the chain and nginx then
+    # never tries a regex or predicate above it. A plain prefix carries no
+    # modifier; ^~, =, ~, ~* and $ are read from the header whether written
+    # spaced or joined, and a named location (@name) is only reached by an
+    # internal redirect, never matched against a request path. A proxying
+    # predicate location is a taker, not a plain prefix, and is never reported
+    # as one; a chain member that is itself a taker is reported with a generic
+    # wording (no example path, no ^~ advice); a proxy_pass held only inside
+    # an if block still counts as proxying.
     mods = {loc: location_modifier(loc.args) for loc in locs}
     ancestors_of = {}
     for d, anc in with_ancestors(root):
@@ -495,6 +506,23 @@ def check(rel, root, min_mb):
         mod, path = mods[loc]
         if mod not in ("", "^~", "=") or not location_proxies(loc):
             continue
+        # The proxying location's own level starts with noregex=0: a regex or
+        # predicate location nested directly in it is tried there before its
+        # proxy_pass answers, and no modifier on the proxying location keeps
+        # it away, so such a nested taker takes every path it matches off the
+        # proxy unless it proxies itself.
+        for taker in loc.children:
+            if (taker.name == "location" and taker.is_block
+                    and mods[taker][0] in ("~", "~*", "$")
+                    and not location_proxies(taker)):
+                d_bad += 1
+                bad("%s: line %d: location %s proxies and directly holds nested taker location %s (line %d), which does not proxy; nginx tries the taker at the proxying location's own level before that location's proxy_pass answers, so every path it matches goes to it instead of the proxy, and no ^~ or = on the proxying location prevents this, so the nested taker must be moved out of location %s or removed"
+                    % (rel, loc.line, " ".join(loc.args), " ".join(taker.args), taker.line, " ".join(loc.args)))
+        if mod == "=":
+            # An exact match returns NGX_OK up the chain, so nginx never tries
+            # a regex or predicate at a level above it: the levels above an
+            # exact-match proxy are not its concern.
+            continue
         chain = [anc for anc in ancestors_of[loc]
                  if anc.name in ("server", "location")] + [loc]
         for scope, member in zip(chain, chain[1:]):
@@ -507,7 +535,14 @@ def check(rel, root, min_mb):
             taker = takers[0]
             tmod, _ = mods[taker]
             taker_hdr = "location %s" % " ".join(taker.args)
-            if member is not loc:
+            if mods[member][0]:
+                # The chain member at that level is itself a taker (a predicate
+                # or regex location), so calling it a plain prefix, giving an
+                # example path under its name and advising a ^~ for it would
+                # all be wrong: only a generic wording fits.
+                bad("%s: line %d: location %s proxies nested inside location %s (line %d), which is no plain prefix, and the level that location sits at holds %s (line %d); nginx reaches the proxy only through that outer location, and the regex or predicate location at that level is tried before a plain prefix there wins, so no prefix modifier on the proxying location can keep the taker away and the nesting or the taker must be changed"
+                    % (rel, loc.line, " ".join(loc.args), " ".join(member.args), member.line, taker_hdr, taker.line))
+            elif member is not loc:
                 bad("%s: line %d: location %s proxies nested inside location %s (line %d), a plain prefix whose level holds %s (line %d); nginx reaches the nested proxy only through that outer plain prefix, which the regex or predicate location at that level wins before, so a path like %sx.html never reaches the proxy, so the outer block must be written \"location ^~ %s\""
                     % (rel, loc.line, " ".join(loc.args), " ".join(member.args), member.line, taker_hdr, taker.line, mods[member][1], mods[member][1]))
             elif scope.name != "server":
@@ -515,7 +550,7 @@ def check(rel, root, min_mb):
                     % (rel, loc.line, " ".join(loc.args), " ".join(scope.args), scope.line, taker_hdr, taker.line, path, path))
             elif tmod == "$":
                 bad("%s: line %d: location %s proxies with a plain prefix while the file has a predicate location %s (line %d); nginx tests the predicate before a plain prefix wins, so a request under %s that it matches is taken off the proxy and served by that location, so the block must be written \"location ^~ %s\""
-                    % (rel, loc.line, " ".join(loc.args), taker_hdr, taker.line, path, path))
+                    % (rel, loc.line, " ".join(loc.args), " ".join(taker.args), taker.line, path, path))
             else:
                 bad("%s: line %d: location %s proxies with a plain prefix while the file has a regex location (line %d); nginx tries a regex before a plain prefix wins, so the regex (for example location ~ \\.html$) takes a path like %sx.html off the proxy and serves it from disk, so the block must be written \"location ^~ %s\""
                     % (rel, loc.line, " ".join(loc.args), taker.line, path, path))

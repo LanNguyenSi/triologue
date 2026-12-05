@@ -31,9 +31,15 @@
 #     proxy prefix (/socket.io/x.html, /gateway/x.html) and serves it from
 #     disk instead of proxying it; nested locations are followed too, so a
 #     nested proxy reached only through a plain outer location fails even
-#     when the nested block itself is ^~, and a nested regex or predicate
-#     location fails a plain proxied prefix nested in the same outer block;
-#     the modifier is read spaced or joined (location ~x, ~*x, =x, ^~x), a
+#     when the nested block itself is ^~, a nested regex or predicate
+#     location fails a plain proxied prefix nested in the same outer block,
+#     and a regex or predicate nested directly inside the proxying location
+#     fails it whatever modifier that location carries, since no ^~ keeps a
+#     taker at its own level away and only moving or removing the taker
+#     helps; an exact-match location needs no modifier at the levels above
+#     it, because nginx returns NGX_OK up the chain from an exact match, so a
+#     nested exact proxy under a plain outer prefix is accepted; the modifier
+#     is read spaced or joined (location ~x, ~*x, =x, ^~x), a
 #     one-word header starting with $ is a predicate location whose path is
 #     the variable name as written, a proxy_pass held only inside an if
 #     block of the location counts as proxying, an exact-match location (=)
@@ -113,25 +119,54 @@ done
 # without ^~ (written spaced, with the modifier joined into the path such as
 # location ~x or ~*x, or holding its proxy_pass only inside an if block), a
 # nested ^~ proxy reached only through a plain outer location, a plain
-# proxied prefix next to a nested regex in the same outer block, or a plain
-# proxied prefix in a file whose only taker is a predicate location $name).
+# proxied prefix next to a nested regex in the same outer block, a plain
+# proxied prefix in a file whose only taker is a predicate location $name, or
+# a regex location nested directly inside the proxying location).
 # The lint must FAIL each one, and only for its own defect: every fixture
-# other than the plain_prefix_*, joined_* and if_scoped_proxy_* ones keeps
-# the ^~ of the base config.
+# other than the plain_prefix_*, joined_*, if_scoped_proxy_*,
+# nested_noregex_under_plain, nested_plain_under_noregex_with_nested_regex,
+# predicate_takes_plain_proxy and nested_regex_taker_under_noregex_proxy ones
+# keeps the ^~ of the base config.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
-# crash is not a refusal), and the fixture set must not be empty.
-EXPECTED_REJECT_FIXTURES=22
+# crash is not a refusal), and the fixture set must not be empty. The four
+# fixtures that exercise the nested and predicate message branches must also
+# print a FAIL line with a substring of that branch's message, so the branch
+# that fired is pinned and not just the fact that some FAIL fired.
+EXPECTED_REJECT_FIXTURES=23
 seen=0
+
+# The distinguishing substring each of those fixtures' FAIL line must hold,
+# or 1 when the fixture has no pinned message (exit 1 plus a FAIL is enough).
+expected_fail_text() {
+  case "$1" in
+    nested_noregex_under_plain)
+      printf 'nested inside location /socket.io/' ;;
+    nested_plain_under_noregex_with_nested_regex)
+      printf 'inside location ^~ /x/' ;;
+    predicate_takes_plain_proxy)
+      printf 'predicate location' ;;
+    nested_regex_taker_under_noregex_proxy)
+      printf 'out of location ^~ /socket.io/' ;;
+    *) return 1 ;;
+  esac
+}
+
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-reject/*.conf; do
   [ -f "$fx" ] || continue
   seen=$((seen + 1))
   name="$(basename "$fx" .conf)"
   rc=0
   out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$fx" "$name" "$MIN_UPLOAD_MB" 2>&1)" || rc=$?
-  if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q '^FAIL:'; then
-    pass "fixture $name: refused"
-  else
+  if [ "$rc" -ne 1 ] || ! printf '%s\n' "$out" | grep -q '^FAIL:'; then
     fail "fixture $name: the lint did not refuse a config known to leak the token or lose the body limit (exit $rc)"
+  elif want="$(expected_fail_text "$name")"; then
+    if printf '%s\n' "$out" | grep -qF -- "$want"; then
+      pass "fixture $name: refused with its own message"
+    else
+      fail "fixture $name: refused, but no FAIL line holds the message substring $want"
+    fi
+  else
+    pass "fixture $name: refused"
   fi
 done
 if [ "$seen" -ne "$EXPECTED_REJECT_FIXTURES" ]; then
@@ -187,8 +222,10 @@ done
 # (if ($x = "a")) outside the /api/ blocks, a latin-1 byte in a comment, a
 # proxied exact-match and a proxied named location (spaced and with the =
 # modifier joined into the path), which need no ^~, a nested plain proxy
-# whose ^~ outer prefix keeps the server-level regex away from it, and a
-# proxying predicate location ($name) next to a regex, which is no plain
+# whose ^~ outer prefix keeps the server-level regex away from it, a nested
+# exact-match proxy under a plain outer prefix (the exact match returns
+# NGX_OK up the chain, so the regex at the levels above is never tried), and
+# a proxying predicate location ($name) next to a regex, which is no plain
 # prefix.
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-accept/*.conf; do
   [ -f "$fx" ] || { fail "no accept fixture found"; continue; }
