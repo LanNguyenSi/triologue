@@ -23,14 +23,22 @@
 #     as location ~ \.html$ beats a plain prefix, so /api/files/x.html?ft=
 #     would be served as the SPA page and logged with the token); any other
 #     /api/ location header fails, and a missing block fails, never skips,
-#   - in a config that has a regex location, every proxied prefix location
-#     carries the ^~ modifier: nginx tries a regex before a plain prefix
-#     wins, so without ^~ a regex like location ~ \.html$ takes a matching
-#     path under the proxy prefix (/socket.io/x.html, /gateway/x.html) and
-#     serves it from disk instead of proxying it; the modifier is read spaced
-#     or joined (location ~x, ~*x, =x, ^~x), a proxy_pass held only inside an if block of the
-#     location counts as proxying, and an exact-match location (=) and a
-#     named location (@name) are exempt,
+#   - every proxied prefix location carries the ^~ or = modifier at every
+#     level of the location tree whose level also holds a regex (~, ~*) or a
+#     predicate ($) location: nginx resolves locations one level at a time
+#     and tries a regex or predicate before a plain prefix wins, so without
+#     ^~ a regex like location ~ \.html$ takes a matching path under the
+#     proxy prefix (/socket.io/x.html, /gateway/x.html) and serves it from
+#     disk instead of proxying it; nested locations are followed too, so a
+#     nested proxy reached only through a plain outer location fails even
+#     when the nested block itself is ^~, and a nested regex or predicate
+#     location fails a plain proxied prefix nested in the same outer block;
+#     the modifier is read spaced or joined (location ~x, ~*x, =x, ^~x), a
+#     one-word header starting with $ is a predicate location whose path is
+#     the variable name as written, a proxy_pass held only inside an if
+#     block of the location counts as proxying, an exact-match location (=)
+#     and a named location (@name) are exempt, and a proxying predicate
+#     location is never reported as a plain prefix,
 #   - the files route has its own location ^~ /api/files/ with exactly one
 #     access_log directive (nginx writes to every access_log that applies),
 #     naming a log_format defined at the top level of the same file (these
@@ -97,19 +105,22 @@ done
 # ── Known bypasses must be refused ─────────────────────────────────────────
 # Each fixture is a copy of nginx/traefik.conf that nginx accepts but that
 # leaks the token into the access log, loses the body limit for some
-# requests or lets a regex location take a proxied path off its proxy
-# (access_log only inside an if or a nested location, an include in
+# requests or lets a regex or predicate location take a proxied path off its
+# proxy (access_log only inside an if or a nested location, an include in
 # the files block, a nested location with a smaller body limit, a "${" word
 # that hides directives from a naive tokenizer, a rewrite, try_files or
 # error_page that moves the request to another location, a proxied prefix
 # without ^~ (written spaced, with the modifier joined into the path such as
-# location ~x or ~*x, or holding its proxy_pass only inside an if block). The
-# lint must FAIL each one, and only for its own defect: every fixture other
-# than the plain_prefix_*, joined_* and if_scoped_proxy_* ones keeps the ^~
-# of the base config.
+# location ~x or ~*x, or holding its proxy_pass only inside an if block), a
+# nested ^~ proxy reached only through a plain outer location, a plain
+# proxied prefix next to a nested regex in the same outer block, or a plain
+# proxied prefix in a file whose only taker is a predicate location $name).
+# The lint must FAIL each one, and only for its own defect: every fixture
+# other than the plain_prefix_*, joined_* and if_scoped_proxy_* ones keeps
+# the ^~ of the base config.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
 # crash is not a refusal), and the fixture set must not be empty.
-EXPECTED_REJECT_FIXTURES=19
+EXPECTED_REJECT_FIXTURES=22
 seen=0
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-reject/*.conf; do
   [ -f "$fx" ] || continue
@@ -173,9 +184,12 @@ for fx in "$ROOT"/scripts/fixtures/nginx-headers-accept/*.conf; do
 done
 
 # Valid nginx the lint must still accept: ")" right after a closing quote
-# (if ($x = "a")) outside the /api/ blocks, a latin-1 byte in a comment, and a
+# (if ($x = "a")) outside the /api/ blocks, a latin-1 byte in a comment, a
 # proxied exact-match and a proxied named location (spaced and with the =
-# modifier joined into the path), which need no ^~.
+# modifier joined into the path), which need no ^~, a nested plain proxy
+# whose ^~ outer prefix keeps the server-level regex away from it, and a
+# proxying predicate location ($name) next to a regex, which is no plain
+# prefix.
 for fx in "$ROOT"/scripts/fixtures/nginx-lint-accept/*.conf; do
   [ -f "$fx" ] || { fail "no accept fixture found"; continue; }
   name="$(basename "$fx" .conf)"
