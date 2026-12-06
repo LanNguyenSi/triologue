@@ -653,6 +653,23 @@ describe("the jump mark clears without moving the panel", () => {
     expect(scroll).not.toHaveBeenCalledWith({ block: "end" });
   });
 
+  it("scrolls to the end when the focused reply is removed while it is marked", async () => {
+    const scroll = vi.fn();
+    await openFocusedMarked(scroll, [21, 30], "r025");
+    expectMarked("r025", scroll);
+    scroll.mockClear();
+
+    // The page shrinks in the same render the focused reply stops being
+    // rendered: that is a page change, not a mark clearing.
+    act(() => {
+      useThreadStore.getState().removeReply("r025");
+    });
+    await flush();
+
+    expect(document.getElementById("thread-reply-r025")).toBeNull();
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+  });
+
   it("still scrolls to the end for a reply that arrives live after the mark cleared", async () => {
     const scroll = vi.fn();
     await openFocusedMarked(scroll, [21, 30], "r025");
