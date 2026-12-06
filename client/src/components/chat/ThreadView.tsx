@@ -58,8 +58,18 @@ export const ThreadView: React.FC<{ thread: Thread }> = ({ thread }) => {
   // the panel at its old position and never show the newest replies.
   const focusReplyLoaded = focusReplyId ? replies.some((r) => r.id === focusReplyId) : false;
 
+  // A jump's mark also clears, 1800 ms later. That must not move the view: the
+  // panel stays where the reply is. Only a page that changed while no rendered
+  // focus reply held it (a thread opening, a reply arriving) scrolls to the end.
+  const heldFocusReplyRef = useRef(false);
+  const handledRepliesLengthRef = useRef(-1);
+
   useEffect(() => {
-    if (focusReplyLoaded) return;
+    const lengthChanged = handledRepliesLengthRef.current !== replies.length;
+    const markJustCleared = !focusReplyLoaded && heldFocusReplyRef.current && !lengthChanged;
+    handledRepliesLengthRef.current = replies.length;
+    heldFocusReplyRef.current = focusReplyLoaded;
+    if (focusReplyLoaded || markJustCleared) return;
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [replies.length, focusReplyLoaded]);
 

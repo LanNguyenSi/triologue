@@ -33,14 +33,24 @@ const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/u;
 // no-misleading-character-class.
 const BLANK_MARKS = /[\u034F\u17B4\u17B5]/u;
 
-// Variation selectors (VS1-VS16, VS17-VS256): invisible, and able to carry a
-// whole payload in the gaps of readable text. One selector directly after a
-// base stays raw, so VS16 emoji and CJK ideographic variation sequences keep
-// rendering. A selector is escaped when it has no base (string start, after
-// whitespace, after a code point this function escapes, after another
-// selector) or when it belongs to a run of two or more, which is never a
-// presentation hint but smuggled data.
-const VARIATION_SELECTOR = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+// Variation selectors (VS1-VS16, VS17-VS256) and the Mongolian free variation
+// selectors (U+180B-U+180D, U+180F): invisible, and able to carry a whole
+// payload in the gaps of readable text. One selector directly after a base
+// stays raw, so VS16 emoji, CJK ideographic variation sequences and Mongolian
+// text keep rendering. A selector is escaped when it has no base (string
+// start, after whitespace, after a code point this function escapes, after
+// another selector) or when it belongs to a run of two or more, which is never
+// a presentation hint but smuggled data.
+const VARIATION_SELECTOR = /[\uFE00-\uFE0F\u180B-\u180D\u180F\u{E0100}-\u{E01EF}]/u;
+
+// The unassigned code points that are default-ignorable (U+2065, U+FFF0-U+FFF8
+// and U+E0000-U+E0FFF minus the tag characters U+E0001 and U+E0020-U+E007F,
+// which are Cf, and the selectors U+E0100-U+E01EF above): invisible now and
+// reserved for invisible use later, so they are escaped wherever they appear
+// and never become a base for a selector. Checked against \p{Cn} and
+// \p{Default_Ignorable_Code_Point} in Unicode 18: this set is exactly their
+// intersection.
+const UNASSIGNED_IGNORABLE = /[\u2065\uFFF0-\uFFF8\u{E0000}\u{E0002}-\u{E001F}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}]/u;
 
 const codePointEscape = (ch: string): string => {
   const hex = ch.codePointAt(0)!.toString(16).toUpperCase();
@@ -57,7 +67,7 @@ export function escapeInvisible(text: string): { text: string; escaped: boolean 
     const ch = chars[i];
     if (ch === '\n') {
       out += ch;
-    } else if (INVISIBLE.test(ch) || BLANK_MARKS.test(ch)) {
+    } else if (INVISIBLE.test(ch) || BLANK_MARKS.test(ch) || UNASSIGNED_IGNORABLE.test(ch)) {
       escaped = true;
       out += codePointEscape(ch);
       prevEscaped = true;

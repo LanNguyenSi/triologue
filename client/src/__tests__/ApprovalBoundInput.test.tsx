@@ -336,6 +336,120 @@ describe('variation selectors', () => {
   });
 });
 
+describe('Mongolian free variation selectors', () => {
+  const mongolian = ['\u180B', '\u180C', '\u180D', '\u180F'];
+  const esc = (char: string) => `\\u${char.codePointAt(0)!.toString(16).toUpperCase()}`;
+
+  for (const char of mongolian) {
+    it(`leaves one ${esc(char)} after a Mongolian letter raw and escapes it with no base`, () => {
+      expect(escapeInvisible('\u1820' + char)).toEqual({ text: '\u1820' + char, escaped: false });
+      expect(escapeInvisible('a \u1820' + char + 'a')).toEqual({
+        text: 'a \u1820' + char + 'a',
+        escaped: false,
+      });
+      expect(escapeInvisible(char + 'a')).toEqual({ text: esc(char) + 'a', escaped: true });
+      expect(escapeInvisible(' \u1820' + char)).toEqual({ text: ' \u1820' + char, escaped: false });
+      expect(escapeInvisible('\u1820\u200B' + char)).toEqual({
+        text: '\u1820\\u200B' + esc(char),
+        escaped: true,
+      });
+    });
+  }
+
+  it('escapes a run of U+180B and U+180C after a base', () => {
+    expect(escapeInvisible('a\u180B\u180C')).toEqual({ text: 'a\\u180B\\u180C', escaped: true });
+    expect(escapeInvisible('\u1820\u180B\u180C')).toEqual({
+      text: '\u1820\\u180B\\u180C',
+      escaped: true,
+    });
+  });
+
+  it('escapes a run of the four Mongolian selectors at string start', () => {
+    expect(escapeInvisible('\u180B\u180C\u180D\u180F')).toEqual({
+      text: '\\u180B\\u180C\\u180D\\u180F',
+      escaped: true,
+    });
+  });
+
+  it('escapes a payload interleaved through U+180B, which is no base for a selector', () => {
+    expect(escapeInvisible('a\uFE00\u180B\uFE01\u180B\uFE02\u180B\uFE03')).toEqual({
+      text: 'a\\uFE00\\u180B\\uFE01\\u180B\\uFE02\\u180B\\uFE03',
+      escaped: true,
+    });
+    expect(escapeInvisible('\u1820\u180B\u{E0100}')).toEqual({
+      text: '\u1820\\u180B\\u{E0100}',
+      escaped: true,
+    });
+  });
+
+  it('shows the interleaved Mongolian payload in the bound input as escapes, with the warning', () => {
+    mount({ text: 'a\uFE00\u180B\uFE01\u180B' });
+    const pre = document.querySelector('pre')!;
+    expect(pre.textContent).toContain('"text": "a\\uFE00\\u180B\\uFE01\\u180B"');
+    expect(pre.textContent!.includes('\u180B')).toBe(false);
+    expect(screen.getByText('approvals.input.escaped')).toBeTruthy();
+  });
+});
+
+describe('unassigned default-ignorable code points', () => {
+  it('escapes U+2065 alone and inside text', () => {
+    expect(escapeInvisible('\u2065')).toEqual({ text: '\\u2065', escaped: true });
+    expect(escapeInvisible('a\u2065b')).toEqual({ text: 'a\\u2065b', escaped: true });
+  });
+
+  it('escapes every code point of U+FFF0-U+FFF8', () => {
+    const run = Array.from({ length: 9 }, (_, i) => String.fromCharCode(0xfff0 + i)).join('');
+    const expected = Array.from({ length: 9 }, (_, i) => `\\uFFF${i.toString(16).toUpperCase()}`).join('');
+    expect(escapeInvisible(run)).toEqual({ text: expected, escaped: true });
+    expect(escapeInvisible('a\uFFF0b')).toEqual({ text: 'a\\uFFF0b', escaped: true });
+  });
+
+  it('escapes U+E0000, U+E0080 and U+E0FFF, the astral ends of the range', () => {
+    expect(escapeInvisible('a\u{E0000}b')).toEqual({ text: 'a\\u{E0000}b', escaped: true });
+    expect(escapeInvisible('a\u{E0080}b')).toEqual({ text: 'a\\u{E0080}b', escaped: true });
+    expect(escapeInvisible('a\u{E0FFF}b')).toEqual({ text: 'a\\u{E0FFF}b', escaped: true });
+  });
+
+  it('escapes a run of U+E01F0 alone and after a base', () => {
+    expect(escapeInvisible('\u{E01F0}\u{E01F0}\u{E01F0}')).toEqual({
+      text: '\\u{E01F0}\\u{E01F0}\\u{E01F0}',
+      escaped: true,
+    });
+    expect(escapeInvisible('a\u{E01F0}\u{E01F0}')).toEqual({
+      text: 'a\\u{E01F0}\\u{E01F0}',
+      escaped: true,
+    });
+    expect(escapeInvisible('a\u{E01F0}')).toEqual({ text: 'a\\u{E01F0}', escaped: true });
+  });
+
+  it('escapes a payload interleaved through U+E01F0, which is no base for a selector', () => {
+    expect(escapeInvisible('a\u{E01F0}\uFE00\u{E01F0}\uFE01\u{E01F0}')).toEqual({
+      text: 'a\\u{E01F0}\\uFE00\\u{E01F0}\\uFE01\\u{E01F0}',
+      escaped: true,
+    });
+    // The one selector directly after the base stays raw, as the rule says;
+    // everything the ignorable code point hid behind it is escaped.
+    expect(escapeInvisible('a\uFE00\u{E01F0}\uFE01\u{E01F0}\uFE02')).toEqual({
+      text: 'a\uFE00\\u{E01F0}\\uFE01\\u{E01F0}\\uFE02',
+      escaped: true,
+    });
+  });
+
+  it('escapes a selector that follows an unassigned ignorable, and keeps U+E0100 on the selector rule', () => {
+    expect(escapeInvisible('\u2065\uFE0F')).toEqual({ text: '\\u2065\\uFE0F', escaped: true });
+    expect(escapeInvisible('\u{E01F0}\u{E0100}')).toEqual({
+      text: '\\u{E01F0}\\u{E0100}',
+      escaped: true,
+    });
+    expect(escapeInvisible('\u845B\u{E0100}')).toEqual({ text: '\u845B\u{E0100}', escaped: false });
+  });
+
+  it('leaves the tag characters escaped as the format characters they are', () => {
+    expect(escapeInvisible('a\u{E0001}b')).toEqual({ text: 'a\\u{E0001}b', escaped: true });
+    expect(escapeInvisible('a\u{E0020}b')).toEqual({ text: 'a\\u{E0020}b', escaped: true });
+  });
+});
+
 describe('a smuggled selector payload, read the way its consumers read it', () => {
   const payload = 'a\uFE00\uFE01\u{E0100}\uFE02\u{E0101}\uFE03\u{E0102}\uFE04';
   const payloadEscaped = 'a\\uFE00\\uFE01\\u{E0100}\\uFE02\\u{E0101}\\uFE03\\u{E0102}\\uFE04';
