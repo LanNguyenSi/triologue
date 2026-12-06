@@ -484,3 +484,213 @@ describe("jump to a reply", () => {
     await waitFor(() => expect(useThreadStore.getState().focusReplyId).toBeNull(), { timeout: 3000 });
   });
 });
+
+describe("jump to a reply outside the loaded page", () => {
+  const page = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => {
+      const n = from + i;
+      return makeMessage({
+        id: `r${String(n).padStart(3, "0")}`,
+        content: `reply number ${n}`,
+        threadId: "t1",
+        createdAt: new Date(Date.UTC(2026, 10, 7, 10, 0, n)).toISOString(),
+      });
+    });
+  const live = makeMessage({
+    id: "rlive",
+    content: "a live reply",
+    threadId: "t1",
+    senderId: "u1",
+    createdAt: new Date(Date.UTC(2026, 10, 7, 11, 0, 0)).toISOString(),
+  });
+
+  const openFocused = async (
+    scroll: ReturnType<typeof vi.fn>,
+    range: [number, number],
+    focusId: string,
+  ) => {
+    Element.prototype.scrollIntoView = scroll;
+    useThreadStore.setState({ threads: [makeThread({ id: "t1", title: "Jump" })] });
+    apiClient.mockResolvedValueOnce(jsonResponse(page(range[0], range[1])));
+    mount();
+    await act(async () => {
+      useThreadStore.getState().setFocusReply(focusId);
+      await useThreadStore.getState().openThread("t1");
+    });
+    await waitFor(() => expect(screen.getByText(`reply number ${range[1]}`)).toBeTruthy());
+  };
+
+  it("shows the newest replies and never centres when the focused reply is older than the page", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 120], "r-old");
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+    expect(scroll).not.toHaveBeenCalledWith({ block: "center" });
+    expect(useThreadStore.getState().focusReplyId).toBe("r-old");
+  });
+
+  it("scrolls to the end again when a reply arrives live with the focus still outside", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 120], "r-old");
+    scroll.mockClear();
+    act(() => {
+      sockets.handlers["message:new"](live as never);
+    });
+    await waitFor(() => expect(screen.getByText("a live reply")).toBeTruthy());
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("does not scroll to the end while the focused reply is rendered", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 30], "r025");
+    await waitFor(() =>
+      expect(document.getElementById("thread-reply-r025")?.getAttribute("data-focused")).toBe("true"),
+    );
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
+    scroll.mockClear();
+    act(() => {
+      sockets.handlers["message:new"](live as never);
+    });
+    await waitFor(() => expect(screen.getByText("a live reply")).toBeTruthy());
+    expect(scroll).not.toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("centres and marks the focused reply once a later load older brings it in", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 120], "r007");
+    scroll.mockClear();
+    apiClient.mockResolvedValueOnce(jsonResponse(page(1, 20)));
+    fireEvent.click(screen.getByRole("button", { name: /Load older replies/ }));
+    await waitFor(() =>
+      expect(document.getElementById("thread-reply-r007")?.getAttribute("data-focused")).toBe("true"),
+    );
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
+    expect(useThreadStore.getState().focusReplyId).toBe("r007");
+  });
+});
+
+describe("the jump mark clears without moving the panel", () => {
+  const page = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => {
+      const n = from + i;
+      return makeMessage({
+        id: `r${String(n).padStart(3, "0")}`,
+        content: `reply number ${n}`,
+        threadId: "t1",
+        createdAt: new Date(Date.UTC(2026, 10, 7, 10, 0, n)).toISOString(),
+      });
+    });
+
+  // Fake timers own the 1800 ms mark timer, so the render after it clears is
+  // the one the test controls. No waitFor here: it would race the fake clock.
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const flush = async () => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  };
+
+  const clearMark = async () => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1800);
+    });
+  };
+
+  const openFocusedMarked = async (
+    scroll: ReturnType<typeof vi.fn>,
+    range: [number, number],
+    focusId: string,
+  ) => {
+    Element.prototype.scrollIntoView = scroll;
+    useThreadStore.setState({ threads: [makeThread({ id: "t1", title: "Jump" })] });
+    apiClient.mockResolvedValueOnce(jsonResponse(page(range[0], range[1])));
+    mount();
+    await act(async () => {
+      useThreadStore.getState().setFocusReply(focusId);
+      await useThreadStore.getState().openThread("t1");
+    });
+    await flush();
+    expect(screen.getByText(`reply number ${range[1]}`)).toBeTruthy();
+  };
+
+  const expectMarked = (focusId: string, scroll: ReturnType<typeof vi.fn>) => {
+    expect(document.getElementById(`thread-reply-${focusId}`)?.getAttribute("data-focused")).toBe("true");
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
+  };
+
+  it("does not scroll to the end when the mark of an in-page jump clears", async () => {
+    const scroll = vi.fn();
+    await openFocusedMarked(scroll, [21, 30], "r025");
+    expectMarked("r025", scroll);
+    scroll.mockClear();
+
+    await clearMark();
+
+    expect(useThreadStore.getState().focusReplyId).toBeNull();
+    expect(document.getElementById("thread-reply-r025")?.getAttribute("data-focused")).toBeNull();
+    expect(screen.getByText("reply number 30")).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("does not scroll to the end when the mark clears after a load older brought the reply in", async () => {
+    const scroll = vi.fn();
+    await openFocusedMarked(scroll, [21, 120], "r007");
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+    expect(scroll).not.toHaveBeenCalledWith({ block: "center" });
+    scroll.mockClear();
+
+    apiClient.mockResolvedValueOnce(jsonResponse(page(1, 20)));
+    fireEvent.click(screen.getByRole("button", { name: /Load older replies/ }));
+    await flush();
+    expectMarked("r007", scroll);
+    scroll.mockClear();
+
+    await clearMark();
+
+    expect(useThreadStore.getState().focusReplyId).toBeNull();
+    expect(screen.getByText("reply number 1")).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("scrolls to the end when the focused reply is removed while it is marked", async () => {
+    const scroll = vi.fn();
+    await openFocusedMarked(scroll, [21, 30], "r025");
+    expectMarked("r025", scroll);
+    scroll.mockClear();
+
+    // The page shrinks in the same render the focused reply stops being
+    // rendered: that is a page change, not a mark clearing.
+    act(() => {
+      useThreadStore.getState().removeReply("r025");
+    });
+    await flush();
+
+    expect(document.getElementById("thread-reply-r025")).toBeNull();
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("still scrolls to the end for a reply that arrives live after the mark cleared", async () => {
+    const scroll = vi.fn();
+    await openFocusedMarked(scroll, [21, 30], "r025");
+    expectMarked("r025", scroll);
+    await clearMark();
+    scroll.mockClear();
+
+    act(() => {
+      sockets.handlers["message:new"](
+        makeMessage({
+          id: "rlive",
+          content: "a live reply",
+          threadId: "t1",
+          senderId: "u1",
+          createdAt: new Date(Date.UTC(2026, 10, 7, 11, 0, 0)).toISOString(),
+        }) as never,
+      );
+    });
+    await flush();
+
+    expect(screen.getByText("a live reply")).toBeTruthy();
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+  });
+});

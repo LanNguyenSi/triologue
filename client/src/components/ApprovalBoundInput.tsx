@@ -25,16 +25,76 @@ export function boundInputOf(actionInput: unknown): unknown {
 // JSON.stringify leaves most of these raw, so bidi overrides, zero-width
 // characters and blank-rendering letters could reorder, space out or hide text
 // in the card. The layout newline is kept.
-const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/gu;
+const INVISIBLE = /[\p{Cc}\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]/u;
+
+// The combining grapheme joiner (U+034F) and the two Khmer inherent vowels
+// (U+17B4, U+17B5): invisible in every font, and no other class covers them.
+// A separate class, because a combining mark in the class above trips
+// no-misleading-character-class.
+const BLANK_MARKS = /[\u034F\u17B4\u17B5]/u;
+
+// Variation selectors (VS1-VS16, VS17-VS256) and the Mongolian free variation
+// selectors (U+180B-U+180D, U+180F): invisible, and able to carry a whole
+// payload in the gaps of readable text. One selector directly after a base
+// stays raw, so VS16 emoji, CJK ideographic variation sequences and Mongolian
+// text keep rendering. A selector is escaped when it has no base (string
+// start, after whitespace, after a code point this function escapes, after
+// another selector) or when it belongs to a run of two or more, which is never
+// a presentation hint but smuggled data.
+const VARIATION_SELECTOR = /[\uFE00-\uFE0F\u180B-\u180D\u180F\u{E0100}-\u{E01EF}]/u;
+
+// The unassigned code points that are default-ignorable (U+2065, U+FFF0-U+FFF8
+// and U+E0000-U+E0FFF minus the tag characters U+E0001 and U+E0020-U+E007F,
+// which are Cf, and the selectors U+E0100-U+E01EF above): invisible now and
+// reserved for invisible use later, so they are escaped wherever they appear
+// and never become a base for a selector. Checked against \p{Cn} and
+// \p{Default_Ignorable_Code_Point} in Unicode 18: this set is exactly their
+// intersection.
+const UNASSIGNED_IGNORABLE = /[\u2065\uFFF0-\uFFF8\u{E0000}\u{E0002}-\u{E001F}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}]/u;
+
+const codePointEscape = (ch: string): string => {
+  const hex = ch.codePointAt(0)!.toString(16).toUpperCase();
+  return hex.length <= 4 ? `\\u${hex.padStart(4, '0')}` : `\\u{${hex}}`;
+};
 
 export function escapeInvisible(text: string): { text: string; escaped: boolean } {
   let escaped = false;
-  const out = text.replace(INVISIBLE, ch => {
-    if (ch === '\n') return ch;
-    escaped = true;
-    const hex = ch.codePointAt(0)!.toString(16).toUpperCase();
-    return hex.length <= 4 ? `\\u${hex.padStart(4, '0')}` : `\\u{${hex}}`;
-  });
+  const chars = Array.from(text);
+  let out = '';
+  let prev: string | undefined;
+  let prevEscaped = false;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === '\n') {
+      out += ch;
+    } else if (INVISIBLE.test(ch) || BLANK_MARKS.test(ch) || UNASSIGNED_IGNORABLE.test(ch)) {
+      escaped = true;
+      out += codePointEscape(ch);
+      prevEscaped = true;
+    } else if (VARIATION_SELECTOR.test(ch)) {
+      let run = 1;
+      while (i + run < chars.length && VARIATION_SELECTOR.test(chars[i + run])) run++;
+      const hasBase =
+        run === 1 &&
+        prev !== undefined &&
+        !/\s/.test(prev) &&
+        !VARIATION_SELECTOR.test(prev) &&
+        !prevEscaped;
+      if (hasBase) {
+        out += ch;
+        prevEscaped = false;
+      } else {
+        escaped = true;
+        for (let k = 0; k < run; k++) out += codePointEscape(chars[i + k]);
+        prevEscaped = true;
+        i += run - 1;
+      }
+    } else {
+      out += ch;
+      prevEscaped = false;
+    }
+    prev = chars[i];
+  }
   return { text: out, escaped };
 }
 
