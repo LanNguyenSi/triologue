@@ -484,3 +484,86 @@ describe("jump to a reply", () => {
     await waitFor(() => expect(useThreadStore.getState().focusReplyId).toBeNull(), { timeout: 3000 });
   });
 });
+
+describe("jump to a reply outside the loaded page", () => {
+  const page = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => {
+      const n = from + i;
+      return makeMessage({
+        id: `r${String(n).padStart(3, "0")}`,
+        content: `reply number ${n}`,
+        threadId: "t1",
+        createdAt: new Date(Date.UTC(2026, 10, 7, 10, 0, n)).toISOString(),
+      });
+    });
+  const live = makeMessage({
+    id: "rlive",
+    content: "a live reply",
+    threadId: "t1",
+    senderId: "u1",
+    createdAt: new Date(Date.UTC(2026, 10, 7, 11, 0, 0)).toISOString(),
+  });
+
+  const openFocused = async (
+    scroll: ReturnType<typeof vi.fn>,
+    range: [number, number],
+    focusId: string,
+  ) => {
+    Element.prototype.scrollIntoView = scroll;
+    useThreadStore.setState({ threads: [makeThread({ id: "t1", title: "Jump" })] });
+    apiClient.mockResolvedValueOnce(jsonResponse(page(range[0], range[1])));
+    mount();
+    await act(async () => {
+      useThreadStore.getState().setFocusReply(focusId);
+      await useThreadStore.getState().openThread("t1");
+    });
+    await waitFor(() => expect(screen.getByText(`reply number ${range[1]}`)).toBeTruthy());
+  };
+
+  it("shows the newest replies and never centres when the focused reply is older than the page", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 120], "r-old");
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+    expect(scroll).not.toHaveBeenCalledWith({ block: "center" });
+    expect(useThreadStore.getState().focusReplyId).toBe("r-old");
+  });
+
+  it("scrolls to the end again when a reply arrives live with the focus still outside", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 120], "r-old");
+    scroll.mockClear();
+    act(() => {
+      sockets.handlers["message:new"](live as never);
+    });
+    await waitFor(() => expect(screen.getByText("a live reply")).toBeTruthy());
+    expect(scroll).toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("does not scroll to the end while the focused reply is rendered", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 30], "r025");
+    await waitFor(() =>
+      expect(document.getElementById("thread-reply-r025")?.getAttribute("data-focused")).toBe("true"),
+    );
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
+    scroll.mockClear();
+    act(() => {
+      sockets.handlers["message:new"](live as never);
+    });
+    await waitFor(() => expect(screen.getByText("a live reply")).toBeTruthy());
+    expect(scroll).not.toHaveBeenCalledWith({ block: "end" });
+  });
+
+  it("centres and marks the focused reply once a later load older brings it in", async () => {
+    const scroll = vi.fn();
+    await openFocused(scroll, [21, 120], "r007");
+    scroll.mockClear();
+    apiClient.mockResolvedValueOnce(jsonResponse(page(1, 20)));
+    fireEvent.click(screen.getByRole("button", { name: /Load older replies/ }));
+    await waitFor(() =>
+      expect(document.getElementById("thread-reply-r007")?.getAttribute("data-focused")).toBe("true"),
+    );
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
+    expect(useThreadStore.getState().focusReplyId).toBe("r007");
+  });
+});

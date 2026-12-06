@@ -9,6 +9,7 @@ import {
   escapeInvisible,
   EXCLUDED_FROM_HASH,
 } from '../components/ApprovalBoundInput';
+import { EscapedMessage } from '../components/EscapedMessage';
 
 afterEach(cleanup);
 
@@ -257,5 +258,111 @@ describe('exclusion list matches the server', () => {
     const keys = [...dotted, ...bracketed].sort();
     expect(keys.length).toBeGreaterThan(0);
     expect(keys).toEqual([...EXCLUDED_FROM_HASH].sort());
+  });
+});
+
+describe('the three invisible marks', () => {
+  const marks: Array<{ char: string; escape: string; label: string }> = [
+    { char: '\u034F', escape: '\\u034F', label: 'combining grapheme joiner' },
+    { char: '\u17B4', escape: '\\u17B4', label: 'Khmer inherent vowel QAQ' },
+    { char: '\u17B5', escape: '\\u17B5', label: 'Khmer inherent vowel QI' },
+  ];
+
+  for (const { char, escape, label } of marks) {
+    it(`escapes the ${label} alone and inside text`, () => {
+      expect(escapeInvisible(char)).toEqual({ text: escape, escaped: true });
+      expect(escapeInvisible(`Merge PR #42${char}into main`)).toEqual({
+        text: `Merge PR #42${escape}into main`,
+        escaped: true,
+      });
+    });
+  }
+});
+
+describe('variation selectors', () => {
+  const run16 =
+    '\uFE00\uFE01\u{E0100}\uFE02\u{E0101}\uFE03\u{E0102}\uFE04\u{E0103}\uFE05\u{E0104}\uFE06\u{E0105}\uFE07\u{E0106}\uFE08';
+  const run16Escaped =
+    '\\uFE00\\uFE01\\u{E0100}\\uFE02\\u{E0101}\\uFE03\\u{E0102}\\uFE04\\u{E0103}\\uFE05\\u{E0104}\\uFE06\\u{E0105}\\uFE07\\u{E0106}\\uFE08';
+
+  it('leaves exactly one selector after a base raw (VS16 emoji, text presentation, CJK variant)', () => {
+    expect(escapeInvisible('\u2764\uFE0F')).toEqual({ text: '\u2764\uFE0F', escaped: false });
+    expect(escapeInvisible('\u2603\uFE0E')).toEqual({ text: '\u2603\uFE0E', escaped: false });
+    expect(escapeInvisible('\u845B\u{E0100}')).toEqual({ text: '\u845B\u{E0100}', escaped: false });
+  });
+
+  it('escapes one selector with no base before it (string start)', () => {
+    expect(escapeInvisible('\uFE0Fa')).toEqual({ text: '\\uFE0Fa', escaped: true });
+  });
+
+  it('escapes one selector after a space and after a newline, keeping the newline', () => {
+    expect(escapeInvisible('a \uFE0F')).toEqual({ text: 'a \\uFE0F', escaped: true });
+    expect(escapeInvisible('a\n\uFE0F')).toEqual({ text: 'a\n\\uFE0F', escaped: true });
+  });
+
+  it('escapes one selector after an escaped code point', () => {
+    expect(escapeInvisible('\u200B\uFE0F')).toEqual({ text: '\\u200B\\uFE0F', escaped: true });
+  });
+
+  it('escapes both selectors of a run of two after a base', () => {
+    expect(escapeInvisible('a\uFE0F\uFE0F')).toEqual({ text: 'a\\uFE0F\\uFE0F', escaped: true });
+  });
+
+  it('escapes a long mixed run of sixteen selectors after a base', () => {
+    expect(escapeInvisible(`a${run16}`)).toEqual({ text: `a${run16Escaped}`, escaped: true });
+    expect(escapeInvisible(`a${run16}`).text.includes('\uFE00')).toBe(false);
+  });
+
+  it('escapes every selector of a run at string start', () => {
+    expect(escapeInvisible(run16)).toEqual({ text: run16Escaped, escaped: true });
+  });
+
+  it('escapes the ZWJs of a couple sequence and keeps the VS16 on the heart raw', () => {
+    expect(escapeInvisible('\u{1F469}\u200D\u2764\uFE0F\u200D\u{1F468}')).toEqual({
+      text: '\u{1F469}\\u200D\u2764\uFE0F\\u200D\u{1F468}',
+      escaped: true,
+    });
+  });
+
+  it('escapes the ZWJs of a family sequence and leaves the people raw', () => {
+    expect(escapeInvisible('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}')).toEqual({
+      text: '\u{1F468}\\u200D\u{1F469}\\u200D\u{1F467}',
+      escaped: true,
+    });
+  });
+
+  it('leaves an astral selector after a surrogate-pair base raw (one code point)', () => {
+    expect(escapeInvisible('\u{1F600}\u{E0100}')).toEqual({ text: '\u{1F600}\u{E0100}', escaped: false });
+  });
+});
+
+describe('a smuggled selector payload, read the way its consumers read it', () => {
+  const payload = 'a\uFE00\uFE01\u{E0100}\uFE02\u{E0101}\uFE03\u{E0102}\uFE04';
+  const payloadEscaped = 'a\\uFE00\\uFE01\\u{E0100}\\uFE02\\u{E0101}\\uFE03\\u{E0102}\\uFE04';
+
+  it('shows the payload in the bound input as escapes, with the warning line', () => {
+    mount({ text: payload });
+    const pre = document.querySelector('pre')!;
+    expect(pre.textContent).toContain(`"text": "${payloadEscaped}"`);
+    expect(pre.textContent!.includes('\uFE00')).toBe(false);
+    expect(screen.getByText('approvals.input.escaped')).toBeTruthy();
+  });
+
+  it('shows the payload in an inbox item as escapes, with the escaped marker', () => {
+    render(<EscapedMessage message={payload} isDark={false} t={(key) => key} />);
+    const text = document.body.textContent!;
+    expect(text).toContain(payloadEscaped);
+    expect(text.includes('\uFE00')).toBe(false);
+    expect(screen.getByText('inbox.message.escaped')).toBeTruthy();
+  });
+
+  it('renders a VS16 emoji raw and without a warning, in both consumers', () => {
+    mount({ text: 'ship \u2764\uFE0F now' });
+    expect(document.querySelector('pre')!.textContent).toContain('ship \u2764\uFE0F now');
+    expect(screen.queryByText('approvals.input.escaped')).toBeNull();
+    cleanup();
+    render(<EscapedMessage message={'ship \u2764\uFE0F now'} isDark={false} t={(key) => key} />);
+    expect(document.body.textContent).toContain('ship \u2764\uFE0F now');
+    expect(screen.queryByText('inbox.message.escaped')).toBeNull();
   });
 });
