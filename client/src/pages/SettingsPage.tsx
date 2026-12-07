@@ -1038,7 +1038,7 @@ export const SettingsPage: React.FC = () => {
                       <div className="flex items-center gap-2 mt-2">
                         <label
                           htmlFor={`agent-visibility-${agent.id}`}
-                          className={`text-[10px] uppercase tracking-wider ${isDark ? "text-gray-400" : "text-gray-400"}`}
+                          className="text-[10px] uppercase tracking-wider text-gray-400"
                         >
                           {t("settings.visibility")}:
                         </label>

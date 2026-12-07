@@ -239,7 +239,7 @@ export const DocsPage: React.FC = () => {
         files: {
           headline: "Dateien: persönliche Quellen und Datei-Workflows",
           intro:
-            "Im Dateien-Modul arbeitest du mit usergebundenen externen Quellen wie SharePoint, ohne in Admin- oder Connector-Technik einzusteigen.",
+            "Im Dateien-Modul arbeitest du mit usergebundenen externen Quellen wie SharePoint, ohne in Admin- oder Konnektor-Technik einzusteigen.",
           groups: [
             {
               title: "Was du machen kannst",
@@ -252,9 +252,9 @@ export const DocsPage: React.FC = () => {
             {
               title: "Wie Verbindungen funktionieren",
               items: [
-                "Die eigentliche OAuth-Verbindung verwaltest du in Einstellungen → Connectoren.",
+                "Die eigentliche OAuth-Verbindung verwaltest du in Einstellungen → Konnektoren.",
                 "Im Dateien-Modul nutzt du darauf aufbauend persönliche Quellen pro User.",
-                "Angezeigt werden nur Connectoren, die Triologue freigegeben hat.",
+                "Angezeigt werden nur Konnektoren, die Triologue freigegeben hat.",
               ],
               tone: "accent",
             },
@@ -326,7 +326,7 @@ export const DocsPage: React.FC = () => {
         settings: {
           headline: "Einstellungen: persönliches Setup",
           intro:
-            "In den Einstellungen steuerst du dein persönliches Setup für Profil, Agenten, Plugins und Connectoren.",
+            "In den Einstellungen steuerst du dein persönliches Setup für Profil, Agenten, Plugins und Konnektoren.",
           groups: [
             {
               title: "Was du konfigurieren kannst",
@@ -334,13 +334,13 @@ export const DocsPage: React.FC = () => {
                 "Profil, Sprache, Design und persönliche UI-Voreinstellungen.",
                 "Eigene BYOA-Agenten anlegen und verwalten.",
                 "Installierte Plugins pro User aktivieren oder deaktivieren.",
-                "Persönliche Connectoren verbinden und für Module wie Dateien nutzen.",
+                "Persönliche Konnektoren verbinden und für Module wie Dateien nutzen.",
               ],
             },
             {
               title: "Empfehlung für Beta",
               items: [
-                "Connectoren einmal sauber verbinden und danach stabil lassen.",
+                "Konnektoren einmal sauber verbinden und danach stabil lassen.",
                 "Plugins nur aktivieren, wenn du sie wirklich im Alltag brauchst.",
               ],
               tone: "muted",
