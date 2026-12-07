@@ -422,7 +422,7 @@ export const AgentConfigPage: React.FC = () => {
                                 {action.name}
                               </span>
                               <span
-                                className={`text-xs ${isDark ? "text-gray-400" : "text-gray-400"}`}
+                                className="text-xs text-gray-400"
                               >
                                 ({action.id})
                               </span>

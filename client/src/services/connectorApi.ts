@@ -28,7 +28,7 @@ export async function fetchConnectors(): Promise<ConnectorInfo[]> {
   if (!res.ok)
     throw await readError(
       res,
-      `Fehler beim Laden der Connectoren (${res.status})`,
+      `Fehler beim Laden der Konnektoren (${res.status})`,
     );
   const data = await res.json();
   return data.items || [];
