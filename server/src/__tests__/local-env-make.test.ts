@@ -254,9 +254,26 @@ describe('make local-env secret generation', () => {
       const res = runAdmin();
       expect(res.status).not.toBe(0);
       expect(res.stderr).toContain('would change what dotenv reads');
+      // Neither variable is assigned in the file, so runAdmin regenerates both
+      // and the refusal names both, in argument order, with their manual lines.
+      expect(res.stderr).toContain('the rewrite of ADMIN_PASSWORD and ADMIN_USERNAME would change');
+      expect(res.stderr).toContain('add the lines ADMIN_PASSWORD=<64 hex chars> and ADMIN_USERNAME=dev-admin yourself');
       expect(content()).toBe(before);
     });
   }
+
+  it('names three regenerated variables in argument order, comma list with and before the last', () => {
+    fs.writeFileSync(envFile, 'OTHER=1\nADMIN_PASSWORD:');
+    const res = spawnSync(
+      'node',
+      [path.join(REPO_ROOT, 'server/scripts/local-env.js'), envFile, 'ADMIN_PASSWORD', 'ADMIN_USERNAME=dev-admin', 'SESSION_SECRET'],
+      { encoding: 'utf8', timeout: 30000 },
+    );
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('the rewrite of ADMIN_PASSWORD, ADMIN_USERNAME and SESSION_SECRET would change');
+    expect(res.stderr).toContain('add the lines ADMIN_PASSWORD=<64 hex chars>, ADMIN_USERNAME=dev-admin and SESSION_SECRET=<64 hex chars> yourself');
+    expect(content()).toBe('OTHER=1\nADMIN_PASSWORD:');
+  });
 
   it('refuses a default that holds a newline without any other forbidden character', () => {
     fs.writeFileSync(envFile, 'OTHER=1\n');
@@ -600,6 +617,10 @@ describe('make local-env secret generation', () => {
     fs.writeFileSync(envFile, before);
     const res = runLocalEnv();
     expect(res.status).not.toBe(0);
+    // ENCRYPTION_KEY carries a real value, so only JWT_SECRET is regenerated
+    // and the refusal names it with its manual line.
+    expect(res.stderr).toContain('the rewrite of JWT_SECRET would change');
+    expect(res.stderr).toContain('add a line JWT_SECRET=<64 hex chars> yourself');
     expect(content()).toBe(before);
   });
 

@@ -190,8 +190,16 @@ try {
 } catch {
   verified = null;
 }
+// The whole rewrite is refused, so no regenerated variable was written:
+// name every one of them, in argument order, each with its manual line.
+function joinAnd(list) {
+  if (list.length <= 1) return list.join('');
+  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+}
 if (!verified) {
-  fail(`${envFile}: the rewrite would change what dotenv reads for another variable; .env left untouched`);
+  const lines = names.map(name => `${name}=${manual(name)}`);
+  const article = names.length === 1 ? 'a line' : 'the lines';
+  fail(`${envFile}: the rewrite of ${joinAnd(names)} would change what dotenv reads for another variable; add ${article} ${joinAnd(lines)} yourself; .env left untouched`);
 }
 
 // Write through a temp file in the same directory, then rename: a failure
