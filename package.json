@@ -46,15 +46,6 @@
       ".": "^8.0.0",
       "minimatch": "^11.0.8"
     },
-    "eslint": {
-      "minimatch": "^11.0.8"
-    },
-    "@eslint/config-array": {
-      "minimatch": "^11.0.8"
-    },
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.8"
-    },
     "glob@^13.0.6": {
       "minimatch": "^11.0.8"
     },
