@@ -2,9 +2,11 @@
  * Class closure for every Message.content writer (tracker follow-up of the
  * BYOA HTTP bound).
  *
- * Each `message.create(` in the server source is a way to store message
- * content, so the set of files holding one is pinned here with its
- * classification:
+ * Each Prisma write on the message model in the server source is a way to
+ * store or change message content (create, createMany, createManyAndReturn,
+ * upsert, update, updateMany, whitespace variants, and a nested
+ * `messages: { create` through a relation), so the set of files holding one
+ * is pinned here with its classification:
  *
  *   - bounded here: the site bounds its own caller text (upload caption,
  *     connector approvalReason, Teams truncation, sales handoff note,
@@ -13,6 +15,8 @@
  *     runs on the content before the write
  *   - system-generated: the content is built by the server from fixed texts
  *     and identifiers, not from a caller string
+ *   - no content write: an update that touches only flags and metadata
+ *     (soft delete, pin, unpin), never the content column
  *
  * The `bounded here` sites carry a one-line `message-writer:` comment naming
  * their classification; the other files carry their classification in this
@@ -33,20 +37,43 @@ import fs from 'fs';
 import path from 'path';
 
 const SRC_DIR = path.resolve(__dirname, '..');
-const WRITE_MARKER = 'message.create(';
 
-type Classification = 'bounded here' | 'bounded by the shared check' | 'system-generated';
+// A write call on the message (or messages) model, with optional whitespace
+// around the dot, or a nested write through a `messages: { ... }` relation
+// write. Read calls (findMany, count, ...) never match.
+const WRITE_VERBS = 'create|createMany|createManyAndReturn|upsert|update|updateMany';
+const WRITE_PATTERN = new RegExp(
+  `messages?\\s*\\.\\s*(?:${WRITE_VERBS})\\s*\\(` +
+    `|messages?\\s*:\\s*\\{\\s*(?:create|createMany|connectOrCreate|upsert|update|updateMany)\\b`,
+  'g',
+);
 
+type Classification =
+  | 'bounded here'
+  | 'bounded by the shared check'
+  | 'system-generated'
+  | 'no content write';
+
+const countWrites = (content: string): number => Array.from(content.matchAll(WRITE_PATTERN)).length;
+
+// Each file holds exactly one write, except the files named in
+// EXPECTED_WRITE_COUNT.
 const EXPECTED_WRITERS: Record<string, Classification> = {
   'connectors/proxy.ts': 'bounded here',
   'integrations/teams/teamsSync.ts': 'bounded here',
   'plugins/builtin/salesWorkbenchPlugin.ts': 'bounded here',
   'plugins/moduleRuntimeService.ts': 'bounded here',
   'routes/agents.ts': 'bounded by the shared check',
+  'routes/auth.ts': 'system-generated', // account deletion overwrites content with a fixed text
   'routes/batch.ts': 'bounded by the shared check',
+  'routes/messages.ts': 'no content write', // soft delete, pin, unpin
   'routes/upload.ts': 'bounded here',
   'services/resultRouterService.ts': 'system-generated',
   'services/socketService.ts': 'bounded by the shared check',
+};
+
+const EXPECTED_WRITE_COUNT: Record<string, number> = {
+  'routes/messages.ts': 3,
 };
 
 /** Every non-test .ts file under SRC_DIR, as POSIX paths relative to it. */
@@ -55,7 +82,7 @@ function sourceFiles(dir: string, prefix = ''): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      // Test harnesses call message.create on mocked clients; they are not
+      // Test harnesses call message writes on mocked clients; they are not
       // writers and must not join the pinned set.
       if (entry.name === '__tests__') continue;
       found.push(...sourceFiles(path.join(dir, entry.name), relative));
@@ -68,19 +95,42 @@ function sourceFiles(dir: string, prefix = ''): string[] {
 
 const writerFiles = (files: string[]): string[] =>
   files
-    .filter((relative) => fs.readFileSync(path.join(SRC_DIR, relative), 'utf8').includes(WRITE_MARKER))
+    .filter((relative) => countWrites(fs.readFileSync(path.join(SRC_DIR, relative), 'utf8')) > 0)
     .sort();
 
 describe('message.content writers', () => {
-  it('pins the exact set of files that hold a message.create call', () => {
+  // The scan only ever sees today's sources, so the shapes it must recognise
+  // (and the reads it must ignore) are pinned against the pattern itself.
+  it.each([
+    ['prisma.message.create({', 1],
+    ['prisma.message.createMany({', 1],
+    ['prisma.message.createManyAndReturn({', 1],
+    ['prisma.message.upsert({', 1],
+    ['prisma.message.update({', 1],
+    ['prisma.message.updateMany({', 1],
+    ['prisma.message\n  .create (', 1],
+    ['prisma.messages . createMany(', 1],
+    ['room.update({ data: { messages: { create: [{}] } } })', 1],
+    ['room.update({ data: { messages:{createMany: {} } } })', 1],
+    ['attachment.update({ data: { message: { update: { content: "x" } } } })', 1],
+    ['room.update({ data: { messages: { updateMany: {} } } })', 1],
+    ['prisma.message.findMany({', 0],
+    ['prisma.message.count({', 0],
+    ['where: { message: { senderId } }', 0],
+    ['prisma.messageAttachment.deleteMany({', 0],
+  ])('pattern on %j finds %i write(s)', (snippet, expected) => {
+    expect(countWrites(snippet)).toBe(expected);
+  });
+
+  it('pins the exact set of files that hold a message write', () => {
     expect(writerFiles(sourceFiles(SRC_DIR))).toEqual(Object.keys(EXPECTED_WRITERS).sort());
   });
 
   it.each(Object.entries(EXPECTED_WRITERS))(
-    '%s holds exactly one message.create and is classified',
+    '%s holds its expected number of message writes and is classified',
     (relative, classification) => {
       const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
-      expect(content.split(WRITE_MARKER).length - 1).toBe(1);
+      expect(countWrites(content)).toBe(EXPECTED_WRITE_COUNT[relative] ?? 1);
       if (classification !== 'bounded here') return;
       // Only the sites classified as bounding their own caller text carry
       // the comment, in the files that may be edited for it: a standalone
