@@ -14,9 +14,11 @@
  *     consumer is the browser client (ApprovalsPage, usePendingApprovals
  *     badge poll); no server-side agent/connector/MCP flow reads this list
  *     (verified: `approvalRequest.findMany` has no callers outside this
- *     file). Approval rows are only ever written by
- *     connectors/proxy.ts's `POST /:connectorId/actions/:actionId` handler,
- *     which never reads them back.
+ *     file). Task-scoped approvals (taskId set) are listed to a non-admin
+ *     only when they created that task, the same rule as decide. Approval
+ *     rows are only ever written by connectors/proxy.ts's
+ *     `POST /:connectorId/actions/:actionId` handler, which never reads them
+ *     back.
  *   - GET  /:id         get one approval  → requireHuman AND the same
  *     entitlement as decide (canDecideApproval); no agent-facing
  *     poll-for-status flow exists anywhere in the codebase today, so this
@@ -121,7 +123,15 @@ router.get('/', authenticate, requireHuman, async (req, res) => {
         where: projectMembershipWhere(user.id),
         select: { id: true },
       });
-      where.projectId = { in: projects.map((p) => p.id) };
+      const projectIds = projects.map((p) => p.id);
+      where.projectId = { in: projectIds };
+      // Task-scoped approvals are the task creator's to see (same rule as
+      // canDecideApproval); approvals without a taskId stay project-scoped.
+      const createdTasks = await prisma.task.findMany({
+        where: { createdBy: user.id, projectId: { in: projectIds } },
+        select: { id: true },
+      });
+      where.OR = [{ taskId: null }, { taskId: { in: createdTasks.map((t) => t.id) } }];
     }
 
     const approvals = await prisma.approvalRequest.findMany({

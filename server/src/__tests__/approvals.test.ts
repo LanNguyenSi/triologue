@@ -59,6 +59,7 @@ jest.mock('../lib/prisma', () => ({
     },
     task: {
       findUnique: jest.fn(),
+      findMany: jest.fn(),
     },
   },
 }));
@@ -147,7 +148,16 @@ beforeEach(() => {
   currentUser = ADMIN_HUMAN;
   jest.clearAllMocks();
   (prisma.project.findUnique as jest.Mock).mockResolvedValue(PROJECT);
+  (prisma.task.findMany as jest.Mock).mockResolvedValue([]);
 });
+
+// The task row exists only for the approval's own taskId; any other lookup key
+// finds nothing, so a wrong key in canDecideApproval turns creator rows into 403.
+function mockTaskByKey(task: { createdBy: string | null } | null) {
+  (prisma.task.findUnique as jest.Mock).mockImplementation(
+    async ({ where }: { where: { id?: string } }) => (where.id === 'task-1' ? task : null),
+  );
+}
 
 function decide(id: string, body: Record<string, unknown> = { status: 'approved' }) {
   return request(buildApp()).patch(`/api/approvals/${id}/decide`).send(body);
@@ -308,7 +318,7 @@ describe('task-scoped approval (taskId set): creator or admin only', () => {
   it.each(rows)('decide by $label answers $status', async ({ user, task, status }) => {
     currentUser = user;
     (prisma.approvalRequest.findUnique as jest.Mock).mockResolvedValue(PENDING_TASK_SCOPED);
-    (prisma.task.findUnique as jest.Mock).mockResolvedValue(task);
+    mockTaskByKey(task);
     (prisma.approvalRequest.update as jest.Mock).mockResolvedValue({
       ...PENDING_TASK_SCOPED,
       status: 'approved',
@@ -335,7 +345,7 @@ describe('task-scoped approval (taskId set): creator or admin only', () => {
   it.each(rows)('read by $label answers $status', async ({ user, task, status }) => {
     currentUser = user;
     (prisma.approvalRequest.findUnique as jest.Mock).mockResolvedValue(PENDING_TASK_SCOPED);
-    (prisma.task.findUnique as jest.Mock).mockResolvedValue(task);
+    mockTaskByKey(task);
 
     const res = await request(buildApp()).get('/api/approvals/approval-4');
 
@@ -505,6 +515,61 @@ describe('GET /api/approvals — project scoping (946fa940)', () => {
     const where = (prisma.approvalRequest.findMany as jest.Mock).mock.calls[0][0].where;
     expect(where.projectId).toEqual({ in: [] });
     expect(res.body.approvals).toEqual([]);
+  });
+});
+
+describe('GET /api/approvals — task-scoped approvals only for the task creator', () => {
+  function listWhere() {
+    return (prisma.approvalRequest.findMany as jest.Mock).mock.calls[0][0].where;
+  }
+
+  it('a team member who created tasks gets those task ids (and null) in the filter', async () => {
+    currentUser = TEAM_MEMBER_HUMAN;
+    (prisma.project.findMany as jest.Mock).mockResolvedValue([{ id: 'proj-1' }]);
+    (prisma.task.findMany as jest.Mock).mockResolvedValue([{ id: 'task-1' }]);
+    (prisma.approvalRequest.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(buildApp()).get('/api/approvals');
+
+    expect(res.status).toBe(200);
+    expect(prisma.task.findMany).toHaveBeenCalledWith({
+      where: { createdBy: 'user-team1', projectId: { in: ['proj-1'] } },
+      select: { id: true },
+    });
+    expect(listWhere().OR).toEqual([{ taskId: null }, { taskId: { in: ['task-1'] } }]);
+  });
+
+  it('a non-creator member gets an empty creator set: no task-scoped approval can match', async () => {
+    currentUser = OWNER_HUMAN;
+    (prisma.project.findMany as jest.Mock).mockResolvedValue([{ id: 'proj-1' }]);
+    (prisma.task.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.approvalRequest.findMany as jest.Mock).mockResolvedValue([]);
+
+    await request(buildApp()).get('/api/approvals');
+
+    expect(listWhere().OR).toEqual([{ taskId: null }, { taskId: { in: [] } }]);
+  });
+
+  it('approvals without a taskId stay in the list (taskId null arm present)', async () => {
+    currentUser = OWNER_HUMAN;
+    (prisma.project.findMany as jest.Mock).mockResolvedValue([{ id: 'proj-1' }]);
+    (prisma.task.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.approvalRequest.findMany as jest.Mock).mockResolvedValue([PENDING_SCOPED]);
+
+    const res = await request(buildApp()).get('/api/approvals');
+
+    expect(listWhere().OR).toContainEqual({ taskId: null });
+    expect(res.body.approvals).toHaveLength(1);
+  });
+
+  it('admin list has no creator filter and no task lookup', async () => {
+    currentUser = ADMIN_HUMAN;
+    (prisma.approvalRequest.findMany as jest.Mock).mockResolvedValue([]);
+
+    await request(buildApp()).get('/api/approvals');
+
+    expect(prisma.task.findMany).not.toHaveBeenCalled();
+    expect(listWhere().OR).toBeUndefined();
   });
 });
 
