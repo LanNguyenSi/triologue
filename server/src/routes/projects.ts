@@ -18,6 +18,7 @@ import { emitTaskAssignedIfAgent } from "../services/taskPushService";
 import { pluginManager } from "../plugins/manager";
 import { asJsonObject } from "./agentMemoryFormat";
 import { addProjectTeamMembersAndLoad } from "../lib/projectTeam";
+import { assertAgentVisibleTo } from "../utils/agentVisibility";
 import { generateInviteCode } from "../lib/inviteRedemption";
 import {
   isAllowedUploadMimeType,
@@ -1321,9 +1322,14 @@ router.post("/:id/team", authenticate, async (req, res) => {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true },
+      select: { id: true, userType: true },
     });
     if (!user) return res.status(404).json({ error: "User not found" });
+
+    const visibility = await assertAgentVisibleTo(user, req.user!);
+    if (!visibility.allowed) {
+      return res.status(403).json({ error: visibility.error });
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       return addUserToProjectTeam(tx, project, user.id);
@@ -1408,25 +1414,12 @@ router.post("/:id/team/invite", authenticate, async (req, res) => {
         });
       }
 
-      const tokenByUsername = await prisma.agentToken.findFirst({
-        where: { userId: targetUser.id, isActive: true, status: "active" },
-        select: { createdById: true, visibility: true, sharedWith: true },
-      });
-
-      if (!tokenByUsername) {
-        return res.status(403).json({ error: "Agent is not active" });
-      }
-
-      const allowedByVisibility =
-        tokenByUsername.createdById === ownerId ||
-        tokenByUsername.visibility === "public" ||
-        (tokenByUsername.visibility === "shared" &&
-          tokenByUsername.sharedWith.includes(ownerId));
-
-      if (!allowedByVisibility) {
-        return res
-          .status(403)
-          .json({ error: "Agent is not visible to this project owner" });
+      const visibilityByUsername = await assertAgentVisibleTo(
+        targetUser,
+        req.user!,
+      );
+      if (!visibilityByUsername.allowed) {
+        return res.status(403).json({ error: visibilityByUsername.error });
       }
 
       const updated = await prisma.$transaction(async (tx) => {
@@ -1526,24 +1519,9 @@ router.post("/:id/team/invite", authenticate, async (req, res) => {
       return res.status(404).json({ error: "Agent not found" });
     }
 
-    const token = await prisma.agentToken.findFirst({
-      where: { userId: agentUser.id, isActive: true, status: "active" },
-      select: { createdById: true, visibility: true, sharedWith: true },
-    });
-
-    if (!token) {
-      return res.status(403).json({ error: "Agent is not active" });
-    }
-
-    const allowedByVisibility =
-      token.createdById === ownerId ||
-      token.visibility === "public" ||
-      (token.visibility === "shared" && token.sharedWith.includes(ownerId));
-
-    if (!allowedByVisibility) {
-      return res
-        .status(403)
-        .json({ error: "Agent is not visible to this project owner" });
+    const visibility = await assertAgentVisibleTo(agentUser, req.user!);
+    if (!visibility.allowed) {
+      return res.status(403).json({ error: visibility.error });
     }
 
     const updated = await prisma.$transaction(async (tx) => {
