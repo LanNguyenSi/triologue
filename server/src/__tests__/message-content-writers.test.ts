@@ -7,7 +7,8 @@
  * classification:
  *
  *   - bounded here: the site bounds its own caller text (upload caption,
- *     connector approvalReason, Teams truncation, sales handoff note)
+ *     connector approvalReason, Teams truncation, sales handoff note,
+ *     module-runtime run-card summary)
  *   - bounded by the shared check: validateMessageContent (utils/validation)
  *     runs on the content before the write
  *   - system-generated: the content is built by the server from fixed texts
@@ -40,7 +41,7 @@ const EXPECTED_WRITERS: Record<string, Classification> = {
   'connectors/proxy.ts': 'bounded here',
   'integrations/teams/teamsSync.ts': 'bounded here',
   'plugins/builtin/salesWorkbenchPlugin.ts': 'bounded here',
-  'plugins/moduleRuntimeService.ts': 'system-generated',
+  'plugins/moduleRuntimeService.ts': 'bounded here',
   'routes/agents.ts': 'bounded by the shared check',
   'routes/batch.ts': 'bounded by the shared check',
   'routes/upload.ts': 'bounded here',
@@ -81,8 +82,8 @@ describe('message.content writers', () => {
       const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
       expect(content.split(WRITE_MARKER).length - 1).toBe(1);
       if (classification !== 'bounded here') return;
-      // Only the four sites that bound their own caller text carry the
-      // comment, in the files that may be edited for it: a standalone
+      // Only the sites classified as bounding their own caller text carry
+      // the comment, in the files that may be edited for it: a standalone
       // comment line or a trailing comment on the write's own line, so a
       // file whose cited lines are pinned elsewhere in the knowledge bundle
       // does not have to move its numbers.

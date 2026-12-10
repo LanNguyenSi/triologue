@@ -11,6 +11,7 @@ import { PluginEventPayloads, TriologuePlugin } from "../types";
 import prisma from "../../lib/prisma";
 import { UPLOAD_DIR } from "../../lib/uploadDir";
 import { stripControlChars } from "../../utils/sanitizeFilename";
+import { truncateSurrogateSafe } from "../../utils/validation";
 import {
   isAllowedUploadMimeType,
   isImageUploadMimeType,
@@ -344,20 +345,11 @@ async function resolveSystemSenderId(fallbackUserId: string): Promise<string> {
 
 // The /handoff note is caller text that reaches the message content and the
 // message's aiContext, so it is cut to the same 2000-character bound the
-// /memory route applies to its note, surrogate-safe: a pair straddling the
-// cut is dropped whole instead of stored as a lone surrogate Prisma cannot
+// /memory route applies to its note, surrogate-safe through the shared
+// truncateSurrogateSafe (utils/validation): a pair straddling the cut is
+// dropped whole instead of stored as a lone surrogate Prisma cannot
 // serialise (the note is then one character shorter than the bound).
 const HANDOFF_NOTE_LIMIT = 2000;
-
-function truncateSurrogateSafe(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  let head = text.slice(0, limit);
-  const lastUnit = head.charCodeAt(head.length - 1);
-  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
-    head = head.slice(0, -1);
-  }
-  return head;
-}
 
 async function postScreeningHandoffMessage(params: {
   io: Server | null;
