@@ -229,8 +229,8 @@ gets none.
 ## Delivery flow — mention extraction and fan-out
 
 Socket.io `message:send` handler (socketService.ts:206-443#"async (data: MessageData)"): validates room
-participation (255-270) and linked-project write-block (272-284), refuses a
-`threadId` that is not a non-empty string without NUL or lone surrogate naming a thread of the room (286-310,
+participation (255-270) and linked-project write-block (271-283), refuses a
+`threadId` that is not a non-empty string without NUL or lone surrogate naming a thread of the room (285-309,
 before the mention quota is consumed and before any write; the error event reads
 `threadId must name a thread in this room`), runs the mention quota (see below,
 311-341), persists the `Message` (343-391; a thread reply increments the

@@ -52,7 +52,7 @@ Other read paths are consistent with the filtering side: room list `lastMessage`
 
 `Task.status` is a plain `String @default("todo")` with values documented only in a schema comment: `todo | in_progress | in_review | done | blocked` (`schema.prisma:442`). The batched room-detail endpoint filters linked-project open tasks with `where: { status: { not: 'done' } }` (`rooms.ts:236#"not: 'done'"`, inside the `wantProject` query at `rooms.ts:230-244#"wantProject"`, surfaced as `project.openTasks` at `rooms.ts:378-384#"openTasks: lp.tasks"`). Until PR #184 (commit `8f23e23`, 2026-07-13) this line read `not: 'DONE'` (uppercase), which never matched any stored row, so the openTasks list never excluded done tasks. The fix is a one-line literal change, regression-pinned by `server/src/__tests__/rooms-project-openTasks.test.ts`. Treat agent-tasks `19e744b4` as closed for this call site -- do not reopen it or re-"fix" this line to uppercase.
 
-Correct call sites for comparison: `server/src/routes/batch.ts:131#"not: 'done'"`, `:149`, `:534` all use `{ not: 'done' }`; the client milestone editor uses `"done"` (`client/src/pages/ProjectEditPage.tsx:647`).
+Correct call sites for comparison: `server/src/routes/batch.ts:131#"not: 'done'"`, `server/src/routes/batch.ts:150#"not: 'done'"`, `server/src/routes/batch.ts:555#"not: 'done'"` all use `{ not: 'done' }`; the client milestone editor uses `"done"` (`client/src/pages/ProjectEditPage.tsx:647`).
 
 ## Structural root cause: no shared status-constants module
 
@@ -60,7 +60,7 @@ There is no shared constants module for `Task.status`; every call site retypes t
 
 ## Room.roomType
 
-`enum RoomType { TRIOLOGUE, DIRECT, RESEARCH, SYSTEM }` (`schema.prisma:373-378`), default `TRIOLOGUE` (`schema.prisma:105`). The only route-level branch on it found is at room creation: `POST /api/rooms` defaults `roomType = 'TRIOLOGUE'` (`rooms.ts:493#"roomType = 'TRIOLOGUE'"`) and auto-creates a linked project only when the room is private AND `roomType !== 'SYSTEM'` AND the name is not "registration" AND `createProject !== false` (`rooms.ts:501-505#"shouldCreateProject"`). All other `roomType` references in routes merely echo the stored value (`rooms.ts:138`, `:323`, `:587`, `batch.ts:325#"roomType: p.room.roomType"`).
+`enum RoomType { TRIOLOGUE, DIRECT, RESEARCH, SYSTEM }` (`schema.prisma:373-378`), default `TRIOLOGUE` (`schema.prisma:105`). The only route-level branch on it found is at room creation: `POST /api/rooms` defaults `roomType = 'TRIOLOGUE'` (`rooms.ts:493#"roomType = 'TRIOLOGUE'"`) and auto-creates a linked project only when the room is private AND `roomType !== 'SYSTEM'` AND the name is not "registration" AND `createProject !== false` (`rooms.ts:501-505#"shouldCreateProject"`). All other `roomType` references in routes merely echo the stored value (`rooms.ts:138`, `server/src/routes/rooms.ts:308#"roomType: room.roomType"`, `server/src/routes/rooms.ts:572#"roomType: room.roomType"`, `batch.ts:325#"roomType: p.room.roomType"`).
 
 ## DISCREPANCIES (leads vs. verified reality)
 
