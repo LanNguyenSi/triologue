@@ -12,6 +12,9 @@
  *   - Put an admin-only duplicate handler back before the effective one (or
  *     replace the effective PATCH) -> the creator cases and the merged-result
  *     validation case go red.
+ *   - Let `authenticate` accept an agent token that is not active (drop the
+ *     `isActive`/`status` checks) -> the revoked and pending rows go red, since
+ *     the handler answers 403 for those agents instead of 401.
  */
 
 const mockTokens: Record<string, Record<string, unknown>> = {
@@ -66,6 +69,59 @@ const mockByoaTokens: Record<string, Record<string, unknown>> = {
       id: "user-agent-1",
       username: "ice",
       displayName: "Ice",
+      userType: "AI_AGENT",
+      isActive: true,
+      isAdmin: false,
+    },
+  },
+  // Same rights as a system admin, flagged on the agent user, and not the
+  // creator of the token under test: only the isAdmin clause can let it pass.
+  byoa_admin_agent_token: {
+    isActive: true,
+    status: "active",
+    agentUser: {
+      id: "user-agent-admin",
+      username: "atlas",
+      displayName: "Atlas",
+      userType: "AI_AGENT",
+      isActive: true,
+      isAdmin: true,
+    },
+  },
+  // Shape written by POST /api/agents for a non-admin creator.
+  byoa_pending_agent_token: {
+    isActive: true,
+    status: "pending",
+    agentUser: {
+      id: "user-agent-pending",
+      username: "wren",
+      displayName: "Wren",
+      userType: "AI_AGENT",
+      isActive: true,
+      isAdmin: false,
+    },
+  },
+  // Shape written by PATCH /api/agents/:id/activate when revoking.
+  byoa_revoked_agent_token: {
+    isActive: false,
+    status: "revoked",
+    agentUser: {
+      id: "user-agent-revoked",
+      username: "onyx",
+      displayName: "Onyx",
+      userType: "AI_AGENT",
+      isActive: true,
+      isAdmin: false,
+    },
+  },
+  // Deactivated flag alone, status untouched: only the isActive check rejects it.
+  byoa_inactive_agent_token: {
+    isActive: false,
+    status: "active",
+    agentUser: {
+      id: "user-agent-inactive",
+      username: "slate",
+      displayName: "Slate",
       userType: "AI_AGENT",
       isActive: true,
       isAdmin: false,
@@ -174,6 +230,31 @@ describe.each([
       "Bearer byoa_nonadmin_agent_token",
     );
     expect(res.status).toBe(403);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  // The agent user is flagged isAdmin and is not the token's creator, so this
+  // is the admin clause of `canManageAgentConfig` answering, not the creator one.
+  it("200 for the byoa token of an admin-marked agent", async () => {
+    const res = await call(buildApp(), "agent-1").set(
+      "Authorization",
+      "Bearer byoa_admin_agent_token",
+    );
+    expect(res.status).toBe(200);
+  });
+
+  // 401 comes from `authenticate`, before the handler: a revoked, pending or deactivated
+  // agent token never reaches the access check, and never reaches the update.
+  it.each([
+    ["revoked", "byoa_revoked_agent_token"],
+    ["pending", "byoa_pending_agent_token"],
+    ["deactivated but status active", "byoa_inactive_agent_token"],
+  ])("401 for a %s agent token", async (_shape, token) => {
+    const res = await call(buildApp(), "agent-1").set(
+      "Authorization",
+      `Bearer ${token}`,
+    );
+    expect(res.status).toBe(401);
     expect(update).not.toHaveBeenCalled();
   });
 

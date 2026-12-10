@@ -35,6 +35,7 @@ jest.mock('../lib/prisma', () => ({
     message: { create: jest.fn() },
     room: { update: jest.fn() },
     project: { findFirst: jest.fn() },
+    agentToken: { findMany: jest.fn() },
   },
 }));
 
@@ -145,6 +146,7 @@ beforeEach(() => {
     isAdmin: false,
   };
   jest.clearAllMocks();
+  (prisma.agentToken.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({
     userId: 'user-1',
     roomId: 'room-1',

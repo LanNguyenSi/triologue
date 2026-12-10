@@ -2090,6 +2090,29 @@ async function updateTask(req: Request, res: Response) {
           .json({ error: "Only owner or current assignee can reassign task" });
       }
 
+      // An agent acts with the task creator's connected accounts
+      // (connectors/proxy.ts resolves the token from task.createdBy), and
+      // read actions need no approval. Handing a task to an agent therefore
+      // lends out the creator's accounts: only the creator or an admin may
+      // do it. Keeping the current assignee, assigning to a human and
+      // createTask (where the actor is the creator) are not affected; an
+      // assignee that cannot be resolved to a human is refused.
+      const assigneeChanges = req.body.assignedTo !== task.assignedTo;
+      const actorOwnsTaskCredentials =
+        req.user!.isAdmin === true || task.createdBy === userId;
+      if (assigneeChanges && !actorOwnsTaskCredentials) {
+        const target = await prisma.user.findUnique({
+          where: { id: req.body.assignedTo },
+          select: { userType: true },
+        });
+        if (!target || target.userType !== "HUMAN") {
+          return res.status(403).json({
+            error:
+              "Only the task creator or an admin can assign this task to an agent",
+          });
+        }
+      }
+
       data.assignedTo = req.body.assignedTo;
     }
 
