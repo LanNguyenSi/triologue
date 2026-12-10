@@ -1155,7 +1155,7 @@ router.delete('/me', authenticate, async (req, res) => {
       await removeMentionLimitEntry(userId);
     } catch (err) {
       logger.warn(
-        `Account deleted but its mention-limits entry could not be removed: userId=${userId} error=${err instanceof Error ? err.message : String(err)}`,
+        `Account deleted but its mention counter could not be removed: userId=${userId} error=${err instanceof Error ? err.message : String(err)}`,
       );
     }
     // Same best-effort rule for the upload files of the attachments that were

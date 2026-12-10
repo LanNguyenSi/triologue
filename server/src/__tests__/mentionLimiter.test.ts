@@ -220,7 +220,6 @@ describe('getMentionBudget: read-only', () => {
     });
   });
 
-
   it('reports the remaining budget without incrementing', async () => {
     redis.counters.set(keyFor('user-a'), 5);
 
