@@ -114,6 +114,19 @@ const mockByoaTokens: Record<string, Record<string, unknown>> = {
       isAdmin: false,
     },
   },
+  // Deactivated flag alone, status untouched: only the isActive check rejects it.
+  byoa_inactive_agent_token: {
+    isActive: false,
+    status: "active",
+    agentUser: {
+      id: "user-agent-inactive",
+      username: "slate",
+      displayName: "Slate",
+      userType: "AI_AGENT",
+      isActive: true,
+      isAdmin: false,
+    },
+  },
 };
 
 jest.mock("../lib/prisma", () => ({
@@ -230,21 +243,16 @@ describe.each([
     expect(res.status).toBe(200);
   });
 
-  // 401 comes from `authenticate`, before the handler: a revoked or pending
+  // 401 comes from `authenticate`, before the handler: a revoked, pending or deactivated
   // agent token never reaches the access check, and never reaches the update.
-  it("401 for a revoked agent token", async () => {
+  it.each([
+    ["revoked", "byoa_revoked_agent_token"],
+    ["pending", "byoa_pending_agent_token"],
+    ["deactivated but status active", "byoa_inactive_agent_token"],
+  ])("401 for a %s agent token", async (_shape, token) => {
     const res = await call(buildApp(), "agent-1").set(
       "Authorization",
-      "Bearer byoa_revoked_agent_token",
-    );
-    expect(res.status).toBe(401);
-    expect(update).not.toHaveBeenCalled();
-  });
-
-  it("401 for a pending agent token", async () => {
-    const res = await call(buildApp(), "agent-1").set(
-      "Authorization",
-      "Bearer byoa_pending_agent_token",
+      `Bearer ${token}`,
     );
     expect(res.status).toBe(401);
     expect(update).not.toHaveBeenCalled();
