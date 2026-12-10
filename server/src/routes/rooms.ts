@@ -20,7 +20,7 @@ import {
   type AgentPresence,
 } from '../services/agentPresence';
 import { hasUnstorableCharacter } from '../utils/validation';
-import { addProjectTeamMembers } from '../lib/projectTeam';
+import { syncLinkedProjectTeam } from '../lib/projectTeam';
 
 // Redis client for presence checks. Connect lazily on first use so that merely
 // importing this router (e.g. in tests) does not open a Redis socket or start a
@@ -86,21 +86,6 @@ interface AgentTokenInfo {
   createdById: string;
   visibility: string;
   sharedWith: string[];
-}
-
-async function syncLinkedProjectTeam(roomId: string, userId: string): Promise<{ projectId: string; teamSynced: boolean } | null> {
-  const linkedProject = await prisma.project.findFirst({
-    where: { roomId },
-    select: { id: true },
-  });
-
-  if (!linkedProject) return null;
-
-  // One atomic UPDATE: never write back an array read earlier. `teamSynced` is
-  // true when the write added a member.
-  const teamSynced = await addProjectTeamMembers(prisma, linkedProject.id, [userId]);
-
-  return { projectId: linkedProject.id, teamSynced };
 }
 
 // Get all rooms for authenticated user
@@ -622,7 +607,7 @@ router.post('/:roomId/join', authenticate, async (req, res) => {
     if (existing) return res.status(409).json({ error: 'Already a member' });
 
     await prisma.roomParticipant.create({ data: { userId, roomId, role: 'MEMBER' } });
-    const syncResult = await syncLinkedProjectTeam(roomId, userId);
+    const syncResult = await syncLinkedProjectTeam(prisma, roomId, { id: userId, userType: joinerType }, req.user!);
 
     logger.info(`User ${userId} joined room ${roomId}`);
     res.json({
@@ -654,6 +639,11 @@ router.post('/:roomId/invite', authenticate, async (req, res) => {
     const invitee = await prisma.user.findUnique({ where: { username } });
     if (!invitee) return res.status(404).json({ error: 'User not found' });
 
+    // The inviter's admin flag is needed both for the agent invite rule below
+    // and for the team-sync visibility check, so it is read once, up front.
+    const inviter = await prisma.user.findUnique({ where: { id: inviterId }, select: { isAdmin: true } });
+    const isAdmin = inviter?.isAdmin === true;
+
     // Agent invite rules (inviter must already be a room OWNER or ADMIN, checked above):
     //   - An agent whose active token is elevated: any room owner or admin may invite it
     //   - Any other agent with an active token: only its creator or a system admin
@@ -667,8 +657,6 @@ router.post('/:roomId/invite', authenticate, async (req, res) => {
 
       const isElevated = agentToken?.trustLevel === 'elevated';
       const isOwner = agentToken?.createdById === inviterId;
-      const inviter = await prisma.user.findUnique({ where: { id: inviterId }, select: { isAdmin: true } });
-      const isAdmin = inviter?.isAdmin === true;
 
       if (!isElevated && !isOwner && !isAdmin) {
         return res.status(403).json({ error: 'You can only invite your own agents to rooms' });
@@ -681,7 +669,15 @@ router.post('/:roomId/invite', authenticate, async (req, res) => {
     if (existing) return res.status(409).json({ error: 'User already in room' });
 
     await prisma.roomParticipant.create({ data: { userId: invitee.id, roomId, role: 'MEMBER' } });
-    const syncResult = await syncLinkedProjectTeam(roomId, invitee.id);
+    // The room invite stands regardless of agent visibility; the linked
+    // project team write is withheld when the inviter cannot see the invited
+    // agent, which reports back as teamSynced: false.
+    const syncResult = await syncLinkedProjectTeam(
+      prisma,
+      roomId,
+      { id: invitee.id, userType: inviteeType },
+      { id: inviterId, isAdmin },
+    );
     await createInboxItems({
       recipientIds: [invitee.id],
       actorId: inviterId,
