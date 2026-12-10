@@ -2,7 +2,7 @@
  * Length-bound tests for the plugin module-runtime writers
  * (src/plugins/moduleRuntimeService.ts).
  *
- * New mocked file (T3 reason): the existing createOrReuseSyncedTask suite
+ * New mocked file: the existing createOrReuseSyncedTask suite
  * (__tests__/createOrReuseSyncedTask.test.ts) is DB-gated and skips without
  * RUN_DB_TESTS, and no suite drives postModuleRunCard at all. Both
  * functions are exported and take their services as a parameter (their
@@ -29,7 +29,9 @@
  * with an empty summary (large-details rows), a summary-only cut that
  * replaces details when the summary alone suffices (small-details row),
  * and a cut that ignores JSON escaping of the stored details string
- * (quote-blob row).
+ * (quote-blob row), and a details budget that counts the whole details
+ * serialisation raw and empties the truncated prefix of an escape-heavy
+ * blob (escape-heavy row).
  */
 
 import {
@@ -196,6 +198,25 @@ describe('postModuleRunCard: Message.content and aiContext bounds', () => {
         expect(aiContext.summary).toBe('');
         const truncated = (aiContext.details as { truncated: unknown }).truncated;
         expect(typeof truncated).toBe('string');
+        expect(hasLoneSurrogate(serialized)).toBe(false);
+      },
+    },
+    {
+      name: 'keeps a non-empty truncated prefix when half of the details escape',
+      summary: 'Screening abgeschlossen',
+      // Half of the blob serialises as \" and \" escapes again once embedded,
+      // so the raw-character budget is well under the details' length while
+      // the kept prefix still fills the card: a budget taken from the whole
+      // details serialisation would leave no room and empty the prefix.
+      details: { blob: 'a"'.repeat(20000) },
+      check: (content, aiContext) => {
+        expect(content).toBe(`${PREFIX}Screening abgeschlossen`);
+        const serialized = JSON.stringify(aiContext);
+        expect(serialized.length).toBeLessThanOrEqual(AI_CONTEXT_LIMIT);
+        expect(serialized.length).toBeGreaterThan(AI_CONTEXT_LIMIT / 2);
+        const truncated = (aiContext.details as { truncated: unknown }).truncated;
+        expect(typeof truncated).toBe('string');
+        expect(truncated).not.toBe('');
         expect(hasLoneSurrogate(serialized)).toBe(false);
       },
     },

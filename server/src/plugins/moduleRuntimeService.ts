@@ -249,8 +249,8 @@ export async function postModuleRunCard(
   // here (message-writer: bounded here): the content is cut to
   // MAX_MESSAGE_CONTENT_LENGTH and the aiContext card to
   // MAX_AI_CONTEXT_SERIALIZED_LENGTH serialised (boundCard). Every cut is
-  // surrogate-safe (truncateSurrogateSafe), so no stored string holds a
-  // lone surrogate; the card's fixed fields (plugin/module/instance/run
+  // surrogate-safe (truncateSurrogateSafe), so no cut creates a lone
+  // surrogate; the card's fixed fields (plugin/module/instance/run
   // ids, status, timestamp) carry no caller text and are stored as they
   // are.
   const contentPrefix = `${toStatusEmoji(params.status)} [${params.pluginId}/${params.moduleKey}] `;

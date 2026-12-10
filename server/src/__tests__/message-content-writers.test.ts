@@ -82,8 +82,8 @@ describe('message.content writers', () => {
       const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
       expect(content.split(WRITE_MARKER).length - 1).toBe(1);
       if (classification !== 'bounded here') return;
-      // Only the four sites that bound their own caller text carry the
-      // comment, in the files that may be edited for it: a standalone
+      // Only the sites classified as bounding their own caller text carry
+      // the comment, in the files that may be edited for it: a standalone
       // comment line or a trailing comment on the write's own line, so a
       // file whose cited lines are pinned elsewhere in the knowledge bundle
       // does not have to move its numbers.
