@@ -39,12 +39,12 @@ import path from 'path';
 const SRC_DIR = path.resolve(__dirname, '..');
 
 // A write call on the message (or messages) model, with optional whitespace
-// around the dot, or a nested create through a `messages: { ... }` relation
+// around the dot, or a nested write through a `messages: { ... }` relation
 // write. Read calls (findMany, count, ...) never match.
 const WRITE_VERBS = 'create|createMany|createManyAndReturn|upsert|update|updateMany';
 const WRITE_PATTERN = new RegExp(
   `messages?\\s*\\.\\s*(?:${WRITE_VERBS})\\s*\\(` +
-    `|messages?\\s*:\\s*\\{\\s*(?:create|createMany|connectOrCreate|upsert)\\b`,
+    `|messages?\\s*:\\s*\\{\\s*(?:create|createMany|connectOrCreate|upsert|update|updateMany)\\b`,
   'g',
 );
 
@@ -112,6 +112,8 @@ describe('message.content writers', () => {
     ['prisma.messages . createMany(', 1],
     ['room.update({ data: { messages: { create: [{}] } } })', 1],
     ['room.update({ data: { messages:{createMany: {} } } })', 1],
+    ['attachment.update({ data: { message: { update: { content: "x" } } } })', 1],
+    ['room.update({ data: { messages: { updateMany: {} } } })', 1],
     ['prisma.message.findMany({', 0],
     ['prisma.message.count({', 0],
     ['where: { message: { senderId } }', 0],
