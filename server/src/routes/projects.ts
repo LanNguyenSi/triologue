@@ -23,6 +23,7 @@ import {
   isAllowedUploadMimeType,
   isImageUploadMimeType,
 } from "../utils/uploadMimeTypes";
+import { validateTaskFieldLengths } from "../utils/validation";
 
 const router = Router();
 
@@ -1586,6 +1587,16 @@ router.post("/:id/tasks", authenticate, async (req, res) => {
       return res.status(400).json({ error: "title required" });
     }
 
+    // Field-length bounds (utils/validation.ts), measured the way the task
+    // is written below: like the approvalReason check in the connector
+    // proxy, a present field past its bound answers 400 before the insert.
+    // handoffNote is not a create input (the insert never reads it), so its
+    // bound bites where it is written: updateTask.
+    const createLengthError = validateTaskFieldLengths(req.body);
+    if (createLengthError) {
+      return res.status(400).json({ error: createLengthError });
+    }
+
     const assignedTo = req.body.assignedTo || req.user!.id;
     const allowedTeam = new Set(normalizeTeam(project!));
     const reviewedByInput = req.body.reviewedBy;
@@ -2145,6 +2156,15 @@ async function updateTask(req: Request, res: Response) {
         return res.status(400).json({ error: "handoffNote must be an object or null" });
       }
       data.handoffNote = req.body.handoffNote;
+    }
+
+    // Field-length bounds (utils/validation.ts), covering every free-text
+    // field the update below can write (title, description, handoffNote);
+    // like the approvalReason check in the connector proxy, a present field
+    // past its bound answers 400 before anything is written.
+    const updateLengthError = validateTaskFieldLengths(req.body);
+    if (updateLengthError) {
+      return res.status(400).json({ error: updateLengthError });
     }
 
     const updated = await prisma.task.update({

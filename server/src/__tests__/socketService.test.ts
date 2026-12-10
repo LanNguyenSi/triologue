@@ -107,6 +107,7 @@ import { socketHandler } from '../services/socketService';
 import { disconnectUserSockets } from '../lib/sessionToken';
 import { consumeMention } from '../services/mentionLimiter';
 import { logger } from '../utils/logger';
+import { MAX_AI_CONTEXT_SERIALIZED_LENGTH, MAX_RESEARCH_TAG_LENGTH } from '../utils/validation';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -998,6 +999,103 @@ describe('socketHandler, message:send: content length and type bound', () => {
       expect.objectContaining({ message: expect.stringMatching(messagePattern) }),
     );
     expect(prisma.roomParticipant.findUnique as jest.Mock).not.toHaveBeenCalled();
+    expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
+  });
+});
+
+// ── message:send, aiContext and researchTag bounds ───────────────────────────
+
+// The two message:send fields the content bound above does not carry are
+// bounded by the same central constants (utils/validation.ts): aiContext only
+// as an object whose JSON serialisation fits 8,192 characters, researchTag
+// only as a string within 100. A refused value answers on the error channel
+// before the first query, so no message row is ever built from it; null and
+// an absent field stay absent (the columns are nullable).
+// Mutation target: neutralise the validateMessageContextFields guard in
+// socketService.ts message:send -> every refused row below reaches the
+// membership query and the create.
+describe('socketHandler, message:send: aiContext and researchTag bounds', () => {
+  const AI_BOUND = MAX_AI_CONTEXT_SERIALIZED_LENGTH; // 8192
+  const TAG_BOUND = MAX_RESEARCH_TAG_LENGTH; // 100
+  // {"k":"..."} carries 8 characters of JSON overhead.
+  const aiContextSized = (serializedLength: number) => ({
+    k: 'x'.repeat(serializedLength - '{"k":""}'.length),
+  });
+
+  async function setupMember() {
+    (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({
+      userId: 'user-1',
+      roomId: 'room-1',
+    });
+    const { io, getConnectionHandler, toEmit } = buildMockIo();
+    socketHandler(io as never, prisma as never, mockRedis);
+
+    const socket = buildMockSocket({ token: makeValidJwt('user-1'), userId: 'user-1' });
+    socket.userId = 'user-1';
+    socket.username = 'testuser';
+    socket.userType = 'HUMAN';
+    await getConnectionHandler()(socket);
+    (prisma.roomParticipant.findUnique as jest.Mock).mockClear();
+    return { socket, toEmit };
+  }
+
+  it.each([
+    ['aiContext at the bound (8,192 characters serialised)', { aiContext: aiContextSized(AI_BOUND) }],
+    ['researchTag at the bound (100 characters)', { researchTag: 't'.repeat(TAG_BOUND) }],
+    ['aiContext null (absent)', { aiContext: null }],
+    ['researchTag null (absent)', { researchTag: null }],
+  ])('sends with %s', async (_label, fields) => {
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content: 'hello', roomId: 'room-1', ...fields });
+
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    const data = (prisma.message.create as jest.Mock).mock.calls[0][0].data;
+    for (const [key, value] of Object.entries(fields)) {
+      expect(data[key]).toEqual(value);
+    }
+    expect(socket.emit).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+
+  it.each([
+    ['aiContext past the bound (8,193 characters serialised)', { aiContext: aiContextSized(AI_BOUND + 1) }, /aiContext cannot exceed 8,192 characters serialised/],
+    ['aiContext as a number', { aiContext: 42 }, /aiContext must be an object/],
+    ['aiContext as a string', { aiContext: 'ctx' }, /aiContext must be an object/],
+    ['aiContext as an array', { aiContext: [1, 2, 3] }, /aiContext must be an object/],
+    ['aiContext as a boolean', { aiContext: true }, /aiContext must be an object/],
+    ['researchTag past the bound (101 characters)', { researchTag: 't'.repeat(TAG_BOUND + 1) }, /researchTag must be a string of at most 100 characters/],
+    ['researchTag as a number', { researchTag: 42 }, /researchTag must be a string of at most 100 characters/],
+    ['researchTag as an object', { researchTag: { tag: 'x' } }, /researchTag must be a string of at most 100 characters/],
+  ])('refuses %s before the first query', async (_label, fields, messagePattern) => {
+    const { socket, toEmit } = await setupMember();
+
+    await socket._trigger('message:send', { content: 'hello', roomId: 'room-1', ...fields });
+
+    expect(socket.emit).toHaveBeenCalledWith(
+      'error',
+      expect.objectContaining({ message: expect.stringMatching(messagePattern) }),
+    );
+    expect(prisma.roomParticipant.findUnique as jest.Mock).not.toHaveBeenCalled();
+    expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
+    expect(toEmit).not.toHaveBeenCalledWith('message:new', expect.anything());
+  });
+
+  it('still refuses an over-long researchTag when an unbounded aiContext would pass on its own', async () => {
+    // Both fields ride the same guard: one refused field must not slip
+    // through because the other one is fine.
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', {
+      content: 'hello',
+      roomId: 'room-1',
+      aiContext: aiContextSized(AI_BOUND),
+      researchTag: 't'.repeat(TAG_BOUND + 1),
+    });
+
+    expect(socket.emit).toHaveBeenCalledWith(
+      'error',
+      expect.objectContaining({ message: expect.stringMatching(/researchTag/) }),
+    );
     expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
   });
 });

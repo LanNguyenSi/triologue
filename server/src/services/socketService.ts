@@ -8,7 +8,7 @@ import {
   getLinkedProjectStatus,
   isRoomWriteBlocked,
 } from "../utils/projectRoomPolicy";
-import { hasUnstorableCharacter, validateMessageContent } from "../utils/validation";
+import { hasUnstorableCharacter, validateMessageContent, validateMessageContextFields } from "../utils/validation";
 import { pluginManager } from "../plugins/manager";
 import { sessionTokenIsCurrent } from "../lib/sessionToken";
 
@@ -234,6 +234,20 @@ export function socketHandler(
         const contentError = validateMessageContent(data.content);
         if (contentError) {
           socket.emit("error", { message: contentError });
+          return;
+        }
+
+        // The same holds for the two remaining caller fields: aiContext is
+        // accepted only as an object whose serialised form fits 8 KB,
+        // researchTag only as a string within 100 characters (bounds in
+        // utils/validation.ts). Refused on the error channel before the
+        // first query, so neither reaches the insert unbounded.
+        const contextError = validateMessageContextFields(
+          data.aiContext,
+          data.researchTag,
+        );
+        if (contextError) {
+          socket.emit("error", { message: contextError });
           return;
         }
 

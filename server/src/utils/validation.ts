@@ -129,6 +129,21 @@ export const roomSchemas = {
 // caption, a bot text that is cut instead of refused) take the limit here.
 export const MAX_MESSAGE_CONTENT_LENGTH = 10000;
 
+// The Message row also carries aiContext (Json) and researchTag (text), and
+// the Task row carries title, description and handoffNote. Every writer of
+// these fields takes its limit from the constants below, so no caller text
+// reaches an insert unbounded: the socket `message:send` handler measures
+// aiContext and researchTag (validateMessageContextFields), createTask and
+// updateTask measure title, description and handoffNote
+// (validateTaskFieldLengths).
+export const MAX_AI_CONTEXT_SERIALIZED_LENGTH = 8192;
+export const MAX_RESEARCH_TAG_LENGTH = 100;
+export const MAX_TASK_TITLE_LENGTH = 300;
+export const MAX_TASK_DESCRIPTION_LENGTH = 10000;
+export const MAX_TASK_HANDOFF_NOTE_SERIALIZED_LENGTH = 10000;
+
+const thousands = (n: number): string => n.toLocaleString("en-US");
+
 // Message validation schemas
 export const messageSchemas = {
   create: Joi.object({
@@ -146,7 +161,7 @@ export const messageSchemas = {
       .default('TEXT'),
     threadId: Joi.string().optional(),
     aiContext: Joi.object().optional(),
-    researchTag: Joi.string().max(100).optional()
+    researchTag: Joi.string().max(MAX_RESEARCH_TAG_LENGTH).optional()
   }),
 
   reaction: Joi.object({
@@ -176,6 +191,68 @@ export function validateMessageContent(content: unknown): string | null {
     typeof content === "string" && content.trim().length === 0 ? "" : content;
   const { error } = messageSchemas.create.validate({ content: checked });
   return error ? error.details[0].message : null;
+}
+
+/**
+ * The bound the socket `message:send` handler measures its two remaining
+ * caller fields against, the ones the content schema above does not carry:
+ * aiContext only as a JSON object whose serialised form fits
+ * `MAX_AI_CONTEXT_SERIALIZED_LENGTH` characters, researchTag only as a
+ * string within `MAX_RESEARCH_TAG_LENGTH`. `undefined` and `null` mean
+ * "absent": the columns are nullable and nothing is written. Returns the
+ * refusal message, or null when both fields pass.
+ */
+export function validateMessageContextFields(
+  aiContext: unknown,
+  researchTag: unknown
+): string | null {
+  if (aiContext !== undefined && aiContext !== null) {
+    if (typeof aiContext !== "object" || Array.isArray(aiContext)) {
+      return "aiContext must be an object";
+    }
+    if (JSON.stringify(aiContext).length > MAX_AI_CONTEXT_SERIALIZED_LENGTH) {
+      return `aiContext cannot exceed ${thousands(MAX_AI_CONTEXT_SERIALIZED_LENGTH)} characters serialised`;
+    }
+  }
+  if (researchTag !== undefined && researchTag !== null) {
+    if (typeof researchTag !== "string" || researchTag.length > MAX_RESEARCH_TAG_LENGTH) {
+      return `researchTag must be a string of at most ${thousands(MAX_RESEARCH_TAG_LENGTH)} characters`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The bound createTask and updateTask measure their free-text fields against
+ * before the insert or update: title within `MAX_TASK_TITLE_LENGTH`,
+ * description within `MAX_TASK_DESCRIPTION_LENGTH` (both trimmed, the way the
+ * routes store them), handoffNote within
+ * `MAX_TASK_HANDOFF_NOTE_SERIALIZED_LENGTH` characters serialised. A field
+ * the body does not carry is not measured. Returns the refusal message the
+ * route answers 400 with, or null when every present field passes.
+ */
+export function validateTaskFieldLengths(body: {
+  title?: unknown;
+  description?: unknown;
+  handoffNote?: unknown;
+}): string | null {
+  if (typeof body.title === "string" && body.title.trim().length > MAX_TASK_TITLE_LENGTH) {
+    return `title must be a string of at most ${thousands(MAX_TASK_TITLE_LENGTH)} characters`;
+  }
+  if (
+    typeof body.description === "string" &&
+    body.description.trim().length > MAX_TASK_DESCRIPTION_LENGTH
+  ) {
+    return `description must be a string of at most ${thousands(MAX_TASK_DESCRIPTION_LENGTH)} characters`;
+  }
+  if (body.handoffNote !== undefined && body.handoffNote !== null) {
+    if (
+      JSON.stringify(body.handoffNote).length > MAX_TASK_HANDOFF_NOTE_SERIALIZED_LENGTH
+    ) {
+      return `handoffNote must serialise to at most ${thousands(MAX_TASK_HANDOFF_NOTE_SERIALIZED_LENGTH)} characters`;
+    }
+  }
+  return null;
 }
 
 // Validation middleware factory
