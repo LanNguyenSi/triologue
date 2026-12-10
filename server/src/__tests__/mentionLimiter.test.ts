@@ -1,194 +1,245 @@
 /**
- * Tests for src/services/mentionLimiter.ts — MED gap coverage
- * (Follow-up to PR #168, task dfadd56b: "services (limits/dedupe/retry edges)")
+ * Tests for src/services/mentionLimiter.ts.
  *
- * Guards tested:
- *   1. Trusted-circle IDs are always allowed (unlimited), bypassing the file
- *      entirely.
- *   2. The daily limit is enforced BEFORE incrementing: the 15th mention (at
- *      count === DAILY_LIMIT) is rejected, not the 16th (off-by-one edge).
- *   3. A rejected mention does NOT increment/persist the stored count.
- *   4. The per-day count resets when the stored record's date differs from
- *      today (UTC).
- *   5. The warning flag fires exactly at the 12th successful mention
- *      (WARNING_THRESHOLD), not before or after.
- *   6. loadLimits' catch (mentionLimiter.ts:41) fails open: a missing file
- *      (ENOENT) or corrupted JSON both fall back to an empty store rather
- *      than rejecting the mention.
+ * The limiter counts with one Redis INCR per user and UTC day. The fake
+ * below is the Redis boundary: it keeps integer counters, applies INCR
+ * synchronously (as Redis does, one command at a time) and records the
+ * expiry it was given. The limit rules themselves run in production code.
  *
- * Mutation-check intent (mutation probe #4 of 5):
- *   - Change `currentCount >= DAILY_LIMIT` to `currentCount > DAILY_LIMIT`
- *     (a classic off-by-one) → a user at count 15/15 would be allowed a 16th
- *     mention instead of being rejected. The "rejects the 16th attempt at
- *     the boundary" test below is written specifically to catch this.
+ * Mutation-check intent:
+ *   - `count > DAILY_LIMIT` -> `count >= DAILY_LIMIT` rejects the 15th
+ *     mention; `count > DAILY_LIMIT` -> `count > DAILY_LIMIT + 1` allows a
+ *     16th. The boundary table catches both.
+ *   - Dropping the `expireAt` call leaves a counter that never expires; the
+ *     expiry test catches it.
+ *   - Removing the `catch` in consumeMention turns a Redis outage into a
+ *     rejected handler; the outage table catches it.
  */
-
-const mockReadFile = jest.fn();
-const mockWriteFile = jest.fn();
-const mockMkdir = jest.fn();
-
-jest.mock('fs/promises', () => ({
-  __esModule: true,
-  default: {
-    readFile: (...args: unknown[]) => mockReadFile(...args),
-    writeFile: (...args: unknown[]) => mockWriteFile(...args),
-    mkdir: (...args: unknown[]) => mockMkdir(...args),
-  },
-}));
 
 jest.mock('../utils/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
-import { consumeMention, getMentionBudget } from '../services/mentionLimiter';
+import {
+  consumeMention,
+  getMentionBudget,
+  removeMentionLimitEntry,
+  setMentionRedis,
+  type MentionRedis,
+} from '../services/mentionLimiter';
 
-// Computed per-call, not once at module load: the limiter itself keys off
-// `new Date().toISOString().split('T')[0]` (UTC) at call time, so a
-// module-load-time constant would go stale (and desync from the limiter's
-// own "today") for any test run straddling UTC midnight.
-const today = () => new Date().toISOString().split('T')[0];
-const TRUSTED_USER_ID = 'cmlwqo0nj00001yzitzwzcwuy'; // Lan, per TRUSTED_IDS
+class FakeRedis implements MentionRedis {
+  counters = new Map<string, number>();
+  expiries = new Map<string, number>();
+  failWith: Error | null = null;
 
-function mockStore(store: Record<string, { date: string; count: number }>) {
-  mockReadFile.mockResolvedValue(JSON.stringify(store));
+  private check() {
+    if (this.failWith) return Promise.reject(this.failWith);
+    return null;
+  }
+  incr(key: string) {
+    const failed = this.check();
+    if (failed) return failed as Promise<number>;
+    const next = (this.counters.get(key) ?? 0) + 1;
+    this.counters.set(key, next);
+    return Promise.resolve(next);
+  }
+  expireAt(key: string, unixSeconds: number) {
+    const failed = this.check();
+    if (failed) return failed;
+    this.expiries.set(key, unixSeconds);
+    return Promise.resolve(1);
+  }
+  get(key: string) {
+    const failed = this.check();
+    if (failed) return failed as Promise<string | null>;
+    const v = this.counters.get(key);
+    return Promise.resolve(v === undefined ? null : String(v));
+  }
+  del(key: string) {
+    const failed = this.check();
+    if (failed) return failed as Promise<number>;
+    this.expiries.delete(key);
+    return Promise.resolve(this.counters.delete(key) ? 1 : 0);
+  }
 }
+
+const day = () => new Date().toISOString().split('T')[0];
+const keyFor = (userId: string) => `mention:budget:${userId}:${day()}`;
+
+let redis: FakeRedis;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockWriteFile.mockResolvedValue(undefined);
-  mockMkdir.mockResolvedValue(undefined);
+  delete process.env.MENTION_UNLIMITED_USER_IDS;
+  redis = new FakeRedis();
+  setMentionRedis(redis);
 });
 
-describe('consumeMention — trusted circle bypass', () => {
-  it('always allows a trusted-circle user without touching the store', async () => {
-    const result = await consumeMention(TRUSTED_USER_ID);
-
-    expect(result).toEqual({ allowed: true, current: 0, limit: -1, needsWarning: false });
-    expect(mockReadFile).not.toHaveBeenCalled();
-    expect(mockWriteFile).not.toHaveBeenCalled();
-  });
+afterAll(() => {
+  delete process.env.MENTION_UNLIMITED_USER_IDS;
+  setMentionRedis(null);
 });
 
-describe('consumeMention — daily limit boundary (off-by-one)', () => {
-  it('allows a mention when the user is at 14/15 (below the limit)', async () => {
-    mockStore({ 'user-a': { date: today(), count: 14 } });
+describe('consumeMention: daily limit and warning', () => {
+  // `before` is the count already stored for today.
+  it.each([
+    { before: 0, allowed: true, current: 1, needsWarning: false },
+    { before: 10, allowed: true, current: 11, needsWarning: false },
+    { before: 11, allowed: true, current: 12, needsWarning: true },
+    { before: 12, allowed: true, current: 13, needsWarning: false },
+    { before: 14, allowed: true, current: 15, needsWarning: false },
+    { before: 15, allowed: false, current: 15, needsWarning: false },
+    { before: 40, allowed: false, current: 15, needsWarning: false },
+  ])('with $before used: allowed=$allowed current=$current warn=$needsWarning', async (row) => {
+    redis.counters.set(keyFor('user-a'), row.before);
 
     const result = await consumeMention('user-a');
 
-    expect(result.allowed).toBe(true);
-    expect(result.current).toBe(15);
+    expect(result).toEqual({
+      allowed: row.allowed,
+      current: row.current,
+      limit: 15,
+      needsWarning: row.needsWarning,
+    });
   });
 
-  it('rejects a mention when the user is already at 15/15 (at the limit)', async () => {
-    // Mutation target: `currentCount >= DAILY_LIMIT` → `currentCount >
-    // DAILY_LIMIT` would let this attempt through as `allowed: true`.
-    mockStore({ 'user-a': { date: today(), count: 15 } });
+  it('counts two parallel mentions as two', async () => {
+    const [a, b] = await Promise.all([consumeMention('user-a'), consumeMention('user-a')]);
 
-    const result = await consumeMention('user-a');
-
-    expect(result.allowed).toBe(false);
-    expect(result.current).toBe(15);
+    expect([a.current, b.current].sort()).toEqual([1, 2]);
+    expect(redis.counters.get(keyFor('user-a'))).toBe(2);
   });
 
-  it('does not persist/increment the count when the mention is rejected', async () => {
-    mockStore({ 'user-a': { date: today(), count: 15 } });
-
-    await consumeMention('user-a');
-
-    expect(mockWriteFile).not.toHaveBeenCalled();
-  });
-});
-
-describe('consumeMention — daily reset', () => {
-  it('resets the count to 1 when the stored record is from a previous day', async () => {
-    mockStore({ 'user-a': { date: '2020-01-01', count: 15 } });
-
-    const result = await consumeMention('user-a');
-
-    expect(result.allowed).toBe(true);
-    expect(result.current).toBe(1);
-  });
-
-  it('starts a fresh count of 1 for a user with no prior record', async () => {
-    mockStore({});
-
-    const result = await consumeMention('brand-new-user');
-
-    expect(result.allowed).toBe(true);
-    expect(result.current).toBe(1);
-  });
-});
-
-describe('consumeMention — loadLimits catch (fail-open)', () => {
-  // mentionLimiter.ts:41 swallows any readFile failure (missing file OR
-  // unparseable content) and falls back to an empty store, so the caller
-  // gets a fresh count of 1 rather than an error. This documents today's
-  // fail-open behavior; whether that policy is correct is tracked
-  // separately and is out of scope here — no production change.
-
-  it('starts a fresh count of 1 when readFile rejects with ENOENT', async () => {
-    mockReadFile.mockRejectedValue(
-      Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' }),
+  it('lets exactly the limit through when 20 mentions arrive in parallel', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => consumeMention('user-a')),
     );
 
-    const result = await consumeMention('user-a');
-
-    expect(result.allowed).toBe(true);
-    expect(result.current).toBe(1);
+    expect(results.filter((r) => r.allowed)).toHaveLength(15);
   });
 
-  it('starts a fresh count of 1 when the stored file contains corrupted JSON', async () => {
-    mockReadFile.mockResolvedValue('{not json');
+  it('keeps users apart', async () => {
+    redis.counters.set(keyFor('user-a'), 15);
 
-    const result = await consumeMention('user-a');
-
-    expect(result.allowed).toBe(true);
-    expect(result.current).toBe(1);
-  });
-});
-
-describe('consumeMention — warning threshold', () => {
-  it('sets needsWarning true exactly at the 12th successful mention', async () => {
-    mockStore({ 'user-a': { date: today(), count: 11 } });
-
-    const result = await consumeMention('user-a');
-
-    expect(result.current).toBe(12);
-    expect(result.needsWarning).toBe(true);
+    await expect(consumeMention('user-b')).resolves.toMatchObject({ allowed: true, current: 1 });
   });
 
-  it('does not set needsWarning at the 11th mention', async () => {
-    mockStore({ 'user-a': { date: today(), count: 10 } });
+  it('sets the counter to expire at the next UTC midnight', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-03-05T23:59:30Z'));
+    try {
+      await consumeMention('user-a');
 
-    const result = await consumeMention('user-a');
-
-    expect(result.current).toBe(11);
-    expect(result.needsWarning).toBe(false);
+      expect(redis.expiries.get('mention:budget:user-a:2026-03-05')).toBe(
+        Date.UTC(2026, 2, 6) / 1000,
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
-  it('does not set needsWarning at the 13th mention', async () => {
-    mockStore({ 'user-a': { date: today(), count: 12 } });
+  it('keys the counter by UTC day, so a new day starts at 1', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-03-05T23:59:59Z'));
+    try {
+      redis.counters.set('mention:budget:user-a:2026-03-05', 15);
+      await expect(consumeMention('user-a')).resolves.toMatchObject({ allowed: false });
 
-    const result = await consumeMention('user-a');
-
-    expect(result.current).toBe(13);
-    expect(result.needsWarning).toBe(false);
+      jest.setSystemTime(new Date('2026-03-06T00:00:01Z'));
+      await expect(consumeMention('user-a')).resolves.toMatchObject({ allowed: true, current: 1 });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
-describe('getMentionBudget — read-only, does not mutate the store', () => {
-  it('reports remaining budget without calling writeFile', async () => {
-    mockStore({ 'user-a': { date: today(), count: 5 } });
+describe('unlimited users', () => {
+  // Rows: configured value, user asked about, unlimited?
+  it.each([
+    { env: undefined, userId: 'gateway-system', unlimited: true },
+    { env: undefined, userId: 'user-a', unlimited: false },
+    { env: 'user-a', userId: 'user-a', unlimited: true },
+    { env: 'user-x, user-a ,,user-y', userId: 'user-a', unlimited: true },
+    { env: 'user-a', userId: 'user-b', unlimited: false },
+    { env: 'user-a', userId: 'gateway-system', unlimited: true },
+    { env: '', userId: 'user-a', unlimited: false },
+    { env: 'user-x,', userId: '', unlimited: false },
+  ])('env=$env user=$userId unlimited=$unlimited', async ({ env, userId, unlimited }) => {
+    if (env !== undefined) process.env.MENTION_UNLIMITED_USER_IDS = env;
 
-    const result = await getMentionBudget('user-a');
+    const consumed = await consumeMention(userId);
+    const budget = await getMentionBudget(userId);
 
-    expect(result).toEqual({ current: 5, limit: 15, remaining: 10 });
-    expect(mockWriteFile).not.toHaveBeenCalled();
+    if (unlimited) {
+      expect(consumed).toEqual({ allowed: true, current: 0, limit: -1, needsWarning: false });
+      expect(budget).toEqual({ current: 0, limit: -1, remaining: -1 });
+      expect(redis.counters.size).toBe(0);
+    } else {
+      expect(consumed.limit).toBe(15);
+      expect(budget.limit).toBe(15);
+    }
+  });
+});
+
+describe('Redis unavailable: fail open, never throw', () => {
+  it.each([
+    { name: 'the client rejects', setup: () => { redis.failWith = new Error('ClientOfflineError'); } },
+    { name: 'no client was set', setup: () => setMentionRedis(null) },
+  ])('consumeMention allows the mention when $name', async ({ setup }) => {
+    setup();
+
+    await expect(consumeMention('user-a')).resolves.toEqual({
+      allowed: true,
+      current: 0,
+      limit: 15,
+      needsWarning: false,
+    });
   });
 
-  it('reports unlimited for a trusted-circle user', async () => {
-    const result = await getMentionBudget(TRUSTED_USER_ID);
+  it.each([
+    { name: 'the client rejects', setup: () => { redis.failWith = new Error('ClientOfflineError'); } },
+    { name: 'no client was set', setup: () => setMentionRedis(null) },
+  ])('getMentionBudget reports an unused budget when $name', async ({ setup }) => {
+    setup();
 
-    expect(result).toEqual({ current: 0, limit: -1, remaining: -1 });
+    await expect(getMentionBudget('user-a')).resolves.toEqual({
+      current: 0,
+      limit: 15,
+      remaining: 15,
+    });
+  });
+});
+
+describe('getMentionBudget: read-only', () => {
+  it('reports the remaining budget without incrementing', async () => {
+    redis.counters.set(keyFor('user-a'), 5);
+
+    await expect(getMentionBudget('user-a')).resolves.toEqual({
+      current: 5,
+      limit: 15,
+      remaining: 10,
+    });
+    expect(redis.counters.get(keyFor('user-a'))).toBe(5);
+  });
+});
+
+describe('removeMentionLimitEntry', () => {
+  it("removes only the given user's counter for today", async () => {
+    redis.counters.set(keyFor('user-gone'), 7);
+    redis.counters.set(keyFor('user-stays'), 3);
+
+    await expect(removeMentionLimitEntry('user-gone')).resolves.toBe(true);
+
+    expect(redis.counters.has(keyFor('user-gone'))).toBe(false);
+    expect(redis.counters.get(keyFor('user-stays'))).toBe(3);
+  });
+
+  it('resolves false when the user has no counter', async () => {
+    await expect(removeMentionLimitEntry('user-gone')).resolves.toBe(false);
+  });
+
+  it('rejects when Redis fails so the caller can log it', async () => {
+    redis.failWith = new Error('connection refused');
+
+    await expect(removeMentionLimitEntry('user-gone')).rejects.toThrow('connection refused');
   });
 });

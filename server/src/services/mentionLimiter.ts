@@ -1,70 +1,87 @@
-import fs from 'fs/promises';
-import path from 'path';
 import { logger } from '../utils/logger';
 
-const LIMITS_FILE = path.join(__dirname, '../../data/mention-limits.json');
 const DAILY_LIMIT = 15;
 const WARNING_THRESHOLD = 12; // Warn at 80% (12/15)
 
-interface MentionRecord {
-  date: string;
-  count: number;
+/**
+ * The slice of the node-redis client the limiter uses. The api's shared
+ * client (index.ts) satisfies it.
+ */
+export interface MentionRedis {
+  incr(key: string): Promise<number>;
+  expireAt(key: string, unixSeconds: number): Promise<unknown>;
+  get(key: string): Promise<string | null>;
+  del(key: string): Promise<number>;
 }
 
-interface MentionLimits {
-  [userId: string]: MentionRecord;
+let redisClient: MentionRedis | null = null;
+
+/**
+ * Hand the limiter the api's shared Redis client. index.ts calls this once
+ * at startup; tests call it with a fake.
+ */
+export function setMentionRedis(client: MentionRedis | null): void {
+  redisClient = client;
 }
 
-// Trusted Circle (unlimited)
-const TRUSTED_IDS = [
-  'cmlwqo0nj00001yzitzwzcwuy', // Lan
-  'cmlwqo0nu00051yzigl0wwn87', // Ice
-  'cmlwraeez000c821zh25g9qeb', // Lava
-  'gateway-system'               // Gateway
-];
+// The gateway's service account is always unlimited. It is a fixed system id
+// (not a database user), so it stays in code rather than in the environment:
+// forgetting it in MENTION_UNLIMITED_USER_IDS must not start billing the
+// gateway's own traffic.
+const GATEWAY_SYSTEM_ID = 'gateway-system';
 
-async function ensureDataDir() {
-  const dir = path.dirname(LIMITS_FILE);
-  try {
-    await fs.mkdir(dir, { recursive: true });
-  } catch {
-    // Directory might already exist
-  }
+/**
+ * Users without a daily mention limit: MENTION_UNLIMITED_USER_IDS
+ * (comma-separated user ids, blanks ignored) plus the gateway's system id.
+ * Read on every call so a changed value needs no code change.
+ */
+function isUnlimited(userId: string): boolean {
+  if (userId === GATEWAY_SYSTEM_ID) return true;
+  const raw = process.env.MENTION_UNLIMITED_USER_IDS || '';
+  return raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .includes(userId);
 }
 
-async function loadLimits(): Promise<MentionLimits> {
-  try {
-    const data = await fs.readFile(LIMITS_FILE, 'utf8');
-    return JSON.parse(data);
-  } catch {
-    // File doesn't exist yet
-    return {};
-  }
+function utcDay(now: Date): string {
+  return now.toISOString().split('T')[0];
 }
 
-async function saveLimits(limits: MentionLimits) {
-  await ensureDataDir();
-  await fs.writeFile(LIMITS_FILE, JSON.stringify(limits, null, 2));
+function counterKey(userId: string, now: Date): string {
+  return `mention:budget:${userId}:${utcDay(now)}`;
+}
+
+/** Unix seconds of the next UTC midnight, when the day's counter expires. */
+function nextUtcMidnightSeconds(now: Date): number {
+  return Math.floor(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) / 1000,
+  );
 }
 
 /**
  * Read-only: get current mention budget without incrementing.
- * Safe to call from dashboard / status endpoints.
+ * Safe to call from dashboard / status endpoints. Fails open when Redis is
+ * unavailable: reports an unused budget.
  */
 export async function getMentionBudget(userId: string): Promise<{
   current: number;
   limit: number;
   remaining: number;
 }> {
-  if (TRUSTED_IDS.includes(userId)) {
+  if (isUnlimited(userId)) {
     return { current: 0, limit: -1, remaining: -1 };
   }
 
-  const limits = await loadLimits();
-  const today = new Date().toISOString().split('T')[0];
-
-  const record = limits[userId];
-  const current = (record && record.date === today) ? record.count : 0;
+  let current = 0;
+  try {
+    if (!redisClient) throw new Error('mention limiter has no redis client');
+    const raw = await redisClient.get(counterKey(userId, new Date()));
+    current = Math.min(Number(raw) || 0, DAILY_LIMIT);
+  } catch (err) {
+    logger.warn(`Mention budget read failed for user ${userId}, reporting it unused`, err);
+  }
 
   return {
     current,
@@ -76,6 +93,15 @@ export async function getMentionBudget(userId: string): Promise<{
 /**
  * Consume one mention credit. Call ONLY when user actually @mentions an agent.
  * Returns whether the mention was allowed and whether a warning should be shown.
+ *
+ * The count is one atomic Redis INCR per user and UTC day, so concurrent
+ * mentions (also across api processes) are counted exactly. Mentions past the
+ * limit also increment the counter, which stays harmless: it is capped in the
+ * result and expires at the next UTC midnight.
+ *
+ * Fail-open: when Redis is unreachable (or no client was set) the mention is
+ * allowed and logged. The budget limits cost, it is not a security boundary,
+ * and a Redis outage must not silence every chat that mentions an agent.
  */
 export async function consumeMention(userId: string): Promise<{
   allowed: boolean;
@@ -83,46 +109,44 @@ export async function consumeMention(userId: string): Promise<{
   limit: number;
   needsWarning: boolean;
 }> {
-  // Trusted Circle: unlimited
-  if (TRUSTED_IDS.includes(userId)) {
+  // Unlimited users and the gateway
+  if (isUnlimited(userId)) {
     return { allowed: true, current: 0, limit: -1, needsWarning: false };
   }
 
-  const limits = await loadLimits();
-  const today = new Date().toISOString().split('T')[0]; // UTC
-
-  // Reset if new day
-  if (!limits[userId] || limits[userId].date !== today) {
-    limits[userId] = { date: today, count: 0 };
+  const now = new Date();
+  let count: number;
+  try {
+    if (!redisClient) throw new Error('mention limiter has no redis client');
+    const key = counterKey(userId, now);
+    count = await redisClient.incr(key);
+    // Set on every call (same value each time) so a crash between INCR and
+    // EXPIREAT cannot leave a counter without an expiry.
+    await redisClient.expireAt(key, nextUtcMidnightSeconds(now));
+  } catch (err) {
+    logger.warn(`Mention limiter unavailable for user ${userId}, allowing the mention`, err);
+    return { allowed: true, current: 0, limit: DAILY_LIMIT, needsWarning: false };
   }
 
-  const currentCount = limits[userId].count;
-
-  // Check limit BEFORE incrementing
-  if (currentCount >= DAILY_LIMIT) {
-    logger.info(`Mention limit exceeded for user ${userId}: ${currentCount}/${DAILY_LIMIT}`);
+  if (count > DAILY_LIMIT) {
+    logger.info(`Mention limit exceeded for user ${userId}: ${DAILY_LIMIT}/${DAILY_LIMIT}`);
     return {
       allowed: false,
-      current: currentCount,
+      current: DAILY_LIMIT,
       limit: DAILY_LIMIT,
       needsWarning: false,
     };
   }
 
-  // Increment
-  limits[userId].count++;
-  await saveLimits(limits);
-
-  const newCount = limits[userId].count;
-  const needsWarning = (newCount === WARNING_THRESHOLD);
+  const needsWarning = count === WARNING_THRESHOLD;
 
   if (needsWarning) {
-    logger.info(`Mention warning threshold reached for user ${userId}: ${newCount}/${DAILY_LIMIT}`);
+    logger.info(`Mention warning threshold reached for user ${userId}: ${count}/${DAILY_LIMIT}`);
   }
 
   return {
     allowed: true,
-    current: newCount,
+    current: count,
     limit: DAILY_LIMIT,
     needsWarning,
   };
@@ -135,27 +159,13 @@ export async function consumeMention(userId: string): Promise<{
 export const checkMentionLimit = consumeMention;
 
 /**
- * Remove one user's entry from the mention-limits store, used by the
- * self-delete route after its database transaction has committed.
- *
- * Unlike loadLimits(), this never fails open: loadLimits() treats an
- * unreadable file as an empty store, which is right for the limiter's own
- * read path but would make a read-modify-write here overwrite the whole file
- * with `{}`. A missing file or an absent key is a no-op (nothing is
- * written); any other read or parse failure rejects, and the file is left
- * untouched. Resolves true when an entry was removed.
+ * Remove one user's counter for today, used by the self-delete route after
+ * its database transaction has committed. Counters of earlier days have
+ * already expired. Rejects when Redis is unavailable so the caller can log
+ * it; resolves true when a counter was removed.
  */
 export async function removeMentionLimitEntry(userId: string): Promise<boolean> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(LIMITS_FILE, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw err;
-  }
-  const limits = JSON.parse(raw) as MentionLimits;
-  if (!Object.prototype.hasOwnProperty.call(limits, userId)) return false;
-  delete limits[userId];
-  await saveLimits(limits);
-  return true;
+  if (!redisClient) throw new Error('mention limiter has no redis client');
+  const removed = await redisClient.del(counterKey(userId, new Date()));
+  return removed > 0;
 }

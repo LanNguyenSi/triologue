@@ -160,8 +160,7 @@ backup: it has no uploads or `api_data` archive.
 The api container runs as the image's `node` user (uid 1000) with all
 capabilities dropped and `no-new-privileges`. Hosts that ran an earlier image
 hold root-owned files in `server/uploads/` and in the `api_data` volume, which
-the unprivileged api cannot write: uploads fail, and so does the mention-limit
-file in `/app/data`. The entrypoint checks `/app/uploads`, `/app/data` and
+the unprivileged api cannot write: uploads fail. The entrypoint checks `/app/uploads`, `/app/data` and
 `/app/logs` before anything else and exits non-zero with a `FATAL: <dir> is not
 writable by uid 1000` line when one is not writable, so a missed `chown` shows
 up as a container that fails its start (and a failed deploy) instead of a
@@ -183,7 +182,7 @@ make update
 
 The chown must be recursive and complete: the entrypoint also refuses to start
 when any file under `/app/uploads` or `/app/data` is not owned by the running
-uid (a root-owned `mention-limits.json` left by a non-recursive chown, say).
+uid (a root-owned file left by a non-recursive chown, say).
 
 Production deploys through the relay (`.relay.yml`), which takes only a
 database dump itself, so the uploads and `api_data` archives come from the

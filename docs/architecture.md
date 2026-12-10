@@ -136,9 +136,9 @@ the second one.
 | Store | Holds | Notes |
 | --- | --- | --- |
 | Postgres (`postgres_data` volume) | Users, rooms, messages, projects, tasks, approvals, agent tokens, connector permissions, integration tokens, encrypted secrets, plugin state, the audit log (`AgentAuditLog`) | Schema and migrations under `server/prisma/`; the api container applies pending migrations on every start |
-| Redis (`redis_data` volume) | Which users are online and the last status each agent reported | The api treats Redis as best effort: if it is down, `GET /api/health` answers `degraded` and the api keeps serving. Postgres down answers 503 |
+| Redis (`redis_data` volume) | Which users are online, the last status each agent reported, and the per-user daily mention counter (one key per user and UTC day, expiring at the next UTC midnight) | The api treats Redis as best effort: if it is down, `GET /api/health` answers `degraded` and the api keeps serving. Postgres down answers 503 |
 | `server/uploads` (bind mount in production, named volume in dev) | Attachment files; the database rows hold only the path | Served only through `/api/files/` with an access check, never statically |
-| `api_data` volume (`/app/data`) | The per-user daily mention counter (`mention-limits.json`) | A flat JSON file, per process |
+| `api_data` volume (`/app/data`) | Nothing the api reads: the daily mention counter moved to Redis, and an old `mention-limits.json` left here is unused | Still mounted and checked for writability at start |
 | `backups/` | Dumps and archives written by `make backup` | Same host disk as the database; see [deployment](deployment.md) |
 
 Secrets in the database are encrypted with `ENCRYPTION_KEY`, and OAuth tokens
