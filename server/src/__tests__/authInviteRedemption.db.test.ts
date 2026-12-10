@@ -92,6 +92,7 @@ describeOrSkip('POST /api/auth/register: invite redemption under real concurrenc
   let ownerId: string;
 
   beforeEach(async () => {
+    (globalThis as { prisma?: unknown }).prisma = prisma;
     await cleanup();
     const owner = await prisma.user.create({
       data: { username: OWNER, email: `${OWNER}@example.com`, displayName: 'Owner', userType: 'HUMAN', isActive: true },
@@ -99,14 +100,16 @@ describeOrSkip('POST /api/auth/register: invite redemption under real concurrenc
     ownerId = owner.id;
   });
 
+  // lib/prisma.ts reuses globalThis.prisma, so every case that loads the routes
+  // runs on this file's own pool instead of opening (and leaking) a new one.
   afterEach(() => {
     readBarrier = null;
-    delete (globalThis as { prisma?: unknown }).prisma;
   });
 
   afterAll(async () => {
     await cleanup();
     await prisma.$disconnect();
+    delete (globalThis as { prisma?: unknown }).prisma;
     if (original === undefined) delete process.env.REGISTRATION_MODE;
     else process.env.REGISTRATION_MODE = original;
   });
