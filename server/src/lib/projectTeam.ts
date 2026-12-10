@@ -1,8 +1,26 @@
 import { PrismaClient, Project } from '@prisma/client';
+import { checkAgentVisibility } from '../utils/agentVisibility';
 
 /** A client that can run a raw statement: the root client or a transaction client. */
 type RawExecutor = Pick<PrismaClient, '$executeRaw'>;
 type ProjectReader = Pick<PrismaClient, 'project'>;
+
+/** A client that can also locate a room's linked project by roomId. */
+type ProjectRoomFinder = RawExecutor & {
+  project: Pick<PrismaClient['project'], 'findFirst'>;
+};
+
+/** The user being added to a project team, as the visibility rule needs it. */
+export interface TeamSyncMember {
+  id: string;
+  userType: string;
+}
+
+/** The user who triggered the team sync, whose agent visibility is checked. */
+export interface TeamSyncRequester {
+  id: string;
+  isAdmin?: boolean;
+}
 
 /**
  * Add `userIds` to `projects.teamMemberIds`, atomically, in one UPDATE.
@@ -76,4 +94,40 @@ export async function addProjectTeamMembersAndLoad(
 ): Promise<Project | null> {
   await addProjectTeamMembers(db, projectId, userIds);
   return db.project.findUnique({ where: { id: projectId } });
+}
+
+/**
+ * Add `member` to the project team of the project linked to `roomId`, gated by
+ * agent visibility, in one shared step for the room join and room invite
+ * routes.
+ *
+ * It returns null when the room has no linked project. Otherwise it runs the
+ * same `checkAgentVisibility` the project-team invite routes use: a human is
+ * always allowed, so a human join or invite writes the team with no extra
+ * query; an agent the requester may not see (a foreign private agent, an agent
+ * with no active token) is skipped, so the team is never written for a member
+ * the requester cannot see, and the caller reports `teamSynced: false`. The
+ * room membership itself is the caller's to create and is untouched here: the
+ * operator decision is that a room invite still stands, only the team write is
+ * withheld. Returns `teamSynced` true only when the team write added a member.
+ */
+export async function syncLinkedProjectTeam(
+  db: ProjectRoomFinder,
+  roomId: string,
+  member: TeamSyncMember,
+  requester: TeamSyncRequester,
+): Promise<{ projectId: string; teamSynced: boolean } | null> {
+  const linkedProject = await db.project.findFirst({
+    where: { roomId },
+    select: { id: true },
+  });
+  if (!linkedProject) return null;
+
+  const visibility = await checkAgentVisibility(member, requester);
+  if (!visibility.allowed) {
+    return { projectId: linkedProject.id, teamSynced: false };
+  }
+
+  const teamSynced = await addProjectTeamMembers(db, linkedProject.id, [member.id]);
+  return { projectId: linkedProject.id, teamSynced };
 }

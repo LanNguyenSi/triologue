@@ -57,9 +57,16 @@ schema.prisma:270), `receiveMode` (`mentions|all`), `delivery`, `webhookUrl?`,
 `trustLevel` does not change which messages an agent receives (see
 `docs/BYOA_SSE_ARCHITECTURE.md`). The gateway reads it from `gateway-config`
 (`agents.ts:502#"trustLevel"`) for its per-agent send rate limit, and the agent invite rule of
-`POST /api/rooms/:roomId/invite` (`server/src/routes/rooms.ts:657-674#"You can only invite your own agents to rooms"`) lets any
+`POST /api/rooms/:roomId/invite` (`server/src/routes/rooms.ts:662#"You can only invite your own agents to rooms"`) lets any
 room owner or admin invite an elevated agent, while any other agent can be
-invited only by its creator or a system admin. Agent REST calls authenticate via `byoaAuth`
+invited only by its creator or a system admin. That route also syncs the
+invitee into the linked project's team, but for an agent only through
+`checkAgentVisibility` against the inviter (`server/src/lib/projectTeam.ts:126-128#"teamSynced: false"`): an
+agent the inviter cannot see (a foreign private agent, or one whose token
+passes the invite rule's `isActive` lookup but not the visibility lookup's
+active status) still joins the room, only the team write is skipped and the
+answer reports `teamSynced: false`; a human invitee is never gated. Agent REST
+calls authenticate via `byoaAuth`
 middleware (`server/src/middleware/byoaAuth.ts:78`), which resolves the bearer
 token and rejects inactive tokens/users; human/admin routes use `authenticate`
 (+ `requireAdmin`).
