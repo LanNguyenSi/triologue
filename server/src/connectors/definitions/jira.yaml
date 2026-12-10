@@ -72,8 +72,8 @@ actions:
   - id: jira.updateIssue
     name: Update Issue
     description: Aktualisiert ein bestehendes Jira Issue
-    riskLevel: low
-    requiresApproval: false
+    riskLevel: medium
+    requiresApproval: true
     method: PUT
     urlTemplate: "https://api.atlassian.com/ex/jira/{{cloudId}}/rest/api/3/issue/{{issueKey}}"
     input:
