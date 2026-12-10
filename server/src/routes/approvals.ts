@@ -23,10 +23,12 @@
  *     is human-only rather than requester-scoped. 404 stays first — ids
  *     are unguessable cuids, so this ordering leaks nothing meaningful.
  *   - PATCH /:id/decide → requireHuman AND entitlement: req.user.isAdmin,
- *     OR (when the approval's projectId is set) the user is that project's
- *     ownerId or listed in its teamMemberIds. Approvals with
- *     projectId === null are admin-only (no project to derive membership
- *     from). requireHuman alone already rejects every agent token
+ *     OR, for an approval with a taskId, the user is that task's createdBy
+ *     (the connector runs with the creator's account; a missing task or a
+ *     null createdBy leaves admins only), OR, for an approval without a
+ *     taskId and with a projectId, the user is that project's ownerId or
+ *     listed in its teamMemberIds. Approvals with neither taskId nor
+ *     projectId are admin-only (no project to derive membership from). requireHuman alone already rejects every agent token
  *     (userType !== 'HUMAN'), including the requesting agent trying to
  *     approve its own request.
  *
@@ -51,6 +53,7 @@ interface DecideUser {
 
 interface DecidableApproval {
   projectId: string | null;
+  taskId?: string | null;
 }
 
 /**
@@ -66,14 +69,25 @@ export function projectMembershipWhere(userId: string) {
 
 /**
  * Can this human user decide (approve/reject) this approval request?
- * Loads the project only when the approval is scoped to one and the user
- * isn't already an admin.
+ * An approval with a taskId is consent to use the task creator's connected
+ * account (connectors/proxy.ts resolves the token from task.createdBy), so
+ * only an admin or that creator may decide it; a missing task or a task
+ * without a creator leaves admins only. Approvals without a taskId keep the
+ * project rule: loads the project only when the approval is scoped to one
+ * and the user isn't already an admin.
  */
 export async function canDecideApproval(
   user: DecideUser,
   approval: DecidableApproval,
 ): Promise<boolean> {
   if (user.isAdmin) return true;
+  if (approval.taskId) {
+    const task = await prisma.task.findUnique({
+      where: { id: approval.taskId },
+      select: { createdBy: true },
+    });
+    return task?.createdBy != null && task.createdBy === user.id;
+  }
   if (!approval.projectId) return false; // unscoped approvals are admin-only
 
   const project = await prisma.project.findUnique({
