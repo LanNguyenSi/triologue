@@ -3,7 +3,7 @@ type: invariant
 title: Room and message lifecycle — two read paths, soft-delete asymmetry, status-literal drift
 description: Message reads go through two divergent endpoints (only /api/messages filters isDeleted), all reads/writes gate on RoomParticipant, and Task.status is an unconstrained String whose casing drift caused rooms.ts openTasks to include done tasks (fixed in PR #184, commit 8f23e23).
 tags: [rooms, messages, soft-delete, lifecycle]
-timestamp: 2026-12-02T07:08:05Z
+timestamp: 2026-12-10T13:00:55Z
 sources:
   - server/src/routes/rooms.ts
   - server/src/routes/messages.ts
@@ -19,7 +19,7 @@ sources:
 
 # Room and message lifecycle — two read paths, soft-delete asymmetry, status-literal drift
 
-Routers mount at `server/src/index.ts:194` (`/api/messages` → `messageRoutes`) and `server/src/index.ts:197` (`/api/rooms` → `roomRoutes`), with `/api/rooms/:roomId/threads` → `threadRoutes` (`server/src/routes/threads.ts`: create, list, resolve; room membership checked first) mounted just before it at `server/src/index.ts:196`. `Message.isDeleted Boolean @default(false)` is the soft-delete flag (`server/prisma/schema.prisma:152`); `User.isDeleted` is a separate soft-delete flag (`schema.prisma:22`). `Message.sender` is nullable with `onDelete: SetNull`; `Message.room` is `onDelete: Cascade`, so hard-deleting a room hard-deletes its messages (`schema.prisma:166-167`).
+Routers mount at `server/src/index.ts:199` (`/api/messages` → `messageRoutes`) and `server/src/index.ts:202` (`/api/rooms` → `roomRoutes`), with `/api/rooms/:roomId/threads` → `threadRoutes` (`server/src/routes/threads.ts`: create, list, resolve; room membership checked first) mounted just before it at `server/src/index.ts:201`. `Message.isDeleted Boolean @default(false)` is the soft-delete flag (`server/prisma/schema.prisma:152`); `User.isDeleted` is a separate soft-delete flag (`schema.prisma:22`). `Message.sender` is nullable with `onDelete: SetNull`; `Message.room` is `onDelete: Cascade`, so hard-deleting a room hard-deletes its messages (`schema.prisma:166-167`).
 
 ## Invariant 1: membership gates every message read and write — no public-read path
 
@@ -28,11 +28,11 @@ Every message-touching path first checks `prisma.roomParticipant.findUnique({ wh
 - `GET /api/messages/:roomId` — `server/src/routes/messages.ts:27-32` (403 "Not a member of this room"); same check on `/search` (`messages.ts:133-138`) and `/pinned` (`messages.ts:252-257`).
 - `GET /api/rooms/:roomId` (batch detail) — `server/src/routes/rooms.ts:194-205` (403 "Access denied to this room").
 - `GET /api/rooms/:roomId/messages` — `rooms.ts:430-441` (403 "Access denied to this room").
-- Socket write path `message:send` — `server/src/services/socketService.ts:241-255` (emits error "Not authorized to send messages in this room").
-- Socket `typing:start` and `typing:stop` — `isRoomParticipant` (`socketService.ts:464-482`, false for a missing user, a non-string or empty `roomId`, a `user:` personal room, or no participant row) gates both handlers (`socketService.ts:497-501`, `:536-540`); a refusal is silent: no `typing_status` write, no `typing:update` broadcast, no error event.
-- Socket `reaction:add` — the message is loaded first and the sender must be a participant of its room (`socketService.ts:580-594`); an unknown message, a non-participant, or an emoji that is empty, not a string or longer than 16 UTF-16 code units (`MAX_REACTION_EMOJI_LENGTH`, `:488`) answers the same `error` event "Failed to add reaction" (`socketService.ts:592`, `:601`) with no write and no `reaction:added` broadcast.
+- Socket write path `message:send` — `server/src/services/socketService.ts:256-270` (emits error "Not authorized to send messages in this room").
+- Socket `typing:start` and `typing:stop` — `isRoomParticipant` (`socketService.ts:478-496`, false for a missing user, a non-string or empty `roomId`, a `user:` personal room, or no participant row) gates both handlers (`socketService.ts:511-515`, `:550-554`); a refusal is silent: no `typing_status` write, no `typing:update` broadcast, no error event.
+- Socket `reaction:add` — the message is loaded first and the sender must be a participant of its room (`socketService.ts:594-608`); an unknown message, a non-participant, or an emoji that is empty, not a string or longer than 16 UTF-16 code units (`MAX_REACTION_EMOJI_LENGTH`, `:502`) answers the same `error` event "Failed to add reaction" (`socketService.ts:606`, `:615`) with no write and no `reaction:added` broadcast.
 
-Writes are additionally blocked when the room's linked project has `status === "closed"`: `isRoomWriteBlocked` (`server/src/utils/projectRoomPolicy.ts:44-47`, `WRITE_BLOCKED_PROJECT_STATUS = "closed"` at :4) is enforced in `socketService.ts:257-269` and surfaced to the client as `canSendMessages` (`rooms.ts:328`).
+Writes are additionally blocked when the room's linked project has `status === "closed"`: `isRoomWriteBlocked` (`server/src/utils/projectRoomPolicy.ts:44-47`, `WRITE_BLOCKED_PROJECT_STATUS = "closed"` at :4) is enforced in `socketService.ts:272-284` and surfaced to the client as `canSendMessages` (`rooms.ts:328`).
 
 ## Invariant 2: two message-list endpoints, and only one filters soft-deleted messages
 
@@ -56,7 +56,7 @@ Correct call sites for comparison: `server/src/routes/batch.ts:130`, `:149`, `:5
 
 ## Structural root cause: no shared status-constants module
 
-There is no shared constants module for `Task.status`; every call site retypes the literal. The closest things are file-local constants in `server/src/routes/projects.ts:29-38` (`CORE_TASK_STATUSES = ["todo", "in_progress", "done"]`, `OPTIONAL_TASK_STATUSES = ["blocked", "in_review"]`, `WORKFLOW_STATUS_ORDER`) and PROJECT-status (not task-status) constants in `server/src/utils/projectRoomPolicy.ts:3-4`. `server/src/constants*` does not exist. Any new code touching `Task.status` must use lowercase literals — casing drift like the `rooms.ts:251#"not: 'done'"` case (see Invariant 4, since fixed) can still happen at any call site until a shared module exists.
+There is no shared constants module for `Task.status`; every call site retypes the literal. The closest things are file-local constants in `server/src/routes/projects.ts:31-40` (`CORE_TASK_STATUSES = ["todo", "in_progress", "done"]`, `OPTIONAL_TASK_STATUSES = ["blocked", "in_review"]`, `WORKFLOW_STATUS_ORDER`) and PROJECT-status (not task-status) constants in `server/src/utils/projectRoomPolicy.ts:3-4`. `server/src/constants*` does not exist. Any new code touching `Task.status` must use lowercase literals — casing drift like the `rooms.ts:251#"not: 'done'"` case (see Invariant 4, since fixed) can still happen at any call site until a shared module exists.
 
 ## Room.roomType
 
@@ -67,5 +67,5 @@ There is no shared constants module for `Task.status`; every call site retypes t
 - Lead placed the isDeleted filters in messages.ts at "~62,144"; verified at `messages.ts:62` and `:148`, plus a third at `:262` (pinned) the lead omitted.
 - Lead implied sender masking is the rooms.ts endpoint's deleted-user handling; verified, but the converse gap (primary `/api/messages` path does NO deleted-sender masking, `messages.ts:66-73`) was not in the leads and is a real asymmetry.
 - The comment block at `messages.ts:183-186#"can delete any message"` once said room admins could delete any message in their room; it now matches the code (`messages.ts:212-220`: sender or global admin only, room owners and admins have no extra delete right). That was comment drift, not lead drift.
-- All other leads verified as stated: no in-repo caller of `GET /api/rooms/:roomId/messages`; membership checks at `rooms.ts:430-441`, `messages.ts:27-32`, `socketService.ts:241-255`; no shared Task.status constants module.
+- All other leads verified as stated: no in-repo caller of `GET /api/rooms/:roomId/messages`; membership checks at `rooms.ts:430-441`, `messages.ts:27-32`, `socketService.ts:256-270`; no shared Task.status constants module.
 - 2026-07-16 re-verification (task de185997): the `'DONE'` vs lowercase mismatch at former `rooms.ts:216` (Invariant 4) is no longer current — PR #184 (commit `8f23e23`, 2026-07-13) fixed it to `'done'` at what is now `rooms.ts:251#"not: 'done'"`, with a regression test. Treat Invariant 4 as describing a closed bug, not a live one.
