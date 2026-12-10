@@ -3,7 +3,7 @@
  * with a mocked prisma (no DB): POST /api/projects/:id/team and both
  * POST /api/projects/:id/team/invite variants (by username, by agentUserId).
  *
- * All three share assertAgentVisibleTo (server/src/utils/agentVisibility.ts).
+ * All three share checkAgentVisibility (server/src/utils/agentVisibility.ts).
  * Before it, /:id/team added ANY user by id without the visibility check the
  * invite routes ran, so a foreign private agent could be put on a project
  * team (and into its room as a RoomParticipant) by a stranger. The rule:
@@ -17,7 +17,7 @@
  *
  * Mutation-check intent: drop the route-side refusal check on any of the
  * three routes -> its 403 rows answer 200 and write; drop a condition inside
- * assertAgentVisibleTo -> its allowed row answers 403 (admin, public,
+ * checkAgentVisibility -> its allowed row answers 403 (admin, public,
  * sharedWith-with-requester) or its refused row answers 200 (createdById,
  * sharedWith-without-requester); make the HUMAN skip never match -> the
  * human row answers 403; make the no-token refusal never fire -> the
@@ -96,6 +96,7 @@ const PROJECT = {
 };
 
 const AGENT = { id: 'agent-1', username: 'foreign-agent', userType: 'AI_AGENT' };
+let agentUserType = 'AI_AGENT';
 const HUMAN = { id: 'human-2', username: 'human2', userType: 'HUMAN' };
 
 interface MockToken {
@@ -117,12 +118,13 @@ beforeEach(() => {
   jest.clearAllMocks();
   currentUser.id = 'user-1';
   currentUser.isAdmin = false;
+  agentUserType = 'AI_AGENT';
 
   findUnique.mockResolvedValue(PROJECT);
   userFindUnique.mockImplementation(
     async (args: { where: { id?: string; username?: string } }) => {
       const target = args.where.username ? AGENT : args.where.id === HUMAN.id ? HUMAN : AGENT;
-      return { ...target, isActive: true };
+      return target === AGENT ? { ...target, userType: agentUserType, isActive: true } : { ...target, isActive: true };
     },
   );
 
@@ -158,6 +160,7 @@ interface AddRow {
   userId: string;
   token: MockToken | null;
   admin?: boolean;
+  userType?: string;
   status: number;
   error?: string;
   writes: boolean;
@@ -221,6 +224,23 @@ const TEAM_ADD_ROWS: AddRow[] = [
     writes: true,
   },
   {
+    label: 'a legacy-userType agent with a foreign private token is refused',
+    userId: AGENT.id,
+    userType: 'AI_OTHER',
+    token: { createdById: 'user-2', visibility: 'private', sharedWith: [] },
+    status: 403,
+    error: NOT_VISIBLE,
+    writes: false,
+  },
+  {
+    label: 'a foreign private token whose sharedWith holds the requester is refused',
+    userId: AGENT.id,
+    token: { createdById: 'user-2', visibility: 'private', sharedWith: ['user-1'] },
+    status: 403,
+    error: NOT_VISIBLE,
+    writes: false,
+  },
+  {
     label: 'a human is added without any agent token',
     userId: HUMAN.id,
     token: null,
@@ -233,6 +253,7 @@ describe.each(TEAM_ADD_ROWS)('POST /api/projects/:id/team, $label', (row) => {
   it('answers with the decided status and the matching write behaviour', async () => {
     tokenFindFirst.mockResolvedValue(row.token);
     if (row.admin) currentUser.isAdmin = true;
+    if (row.userType) agentUserType = row.userType;
 
     const res = await request(buildApp())
       .post('/api/projects/project-1/team')
@@ -265,7 +286,7 @@ type InviteMode = 'username' | 'agentUserId';
 // Each invite mode x outcome is one row: the two inline checks that used to
 // live in the invite routes are gone, so these rows are what pins that both
 // modes still answer through the shared function.
-const INVITE_ROWS: Array<{ mode: InviteMode; label: string; token: MockToken | null; status: number; error?: string; writes: boolean }> = (
+const INVITE_ROWS: Array<{ mode: InviteMode; label: string; token: MockToken | null; admin?: boolean; userType?: string; status: number; error?: string; writes: boolean }> = (
   ['username', 'agentUserId'] as InviteMode[]
 ).flatMap((mode) => [
   {
@@ -283,6 +304,31 @@ const INVITE_ROWS: Array<{ mode: InviteMode; label: string; token: MockToken | n
     status: 200,
     writes: true,
   },
+  {
+    mode,
+    label: 'adds a foreign private agent for an admin owner',
+    token: { createdById: 'user-2', visibility: 'private', sharedWith: [] },
+    admin: true,
+    status: 200,
+    writes: true,
+  },
+  {
+    mode,
+    label: 'refuses a legacy-userType agent with a foreign private token',
+    userType: 'AI_OTHER',
+    token: { createdById: 'user-2', visibility: 'private', sharedWith: [] },
+    status: 403,
+    error: NOT_VISIBLE,
+    writes: false,
+  },
+  {
+    mode,
+    label: 'refuses a foreign private token whose sharedWith holds the requester',
+    token: { createdById: 'user-2', visibility: 'private', sharedWith: ['user-1'] },
+    status: 403,
+    error: NOT_VISIBLE,
+    writes: false,
+  },
 ]);
 
 describe.each(INVITE_ROWS)(
@@ -290,6 +336,8 @@ describe.each(INVITE_ROWS)(
   (row) => {
     it('answers with the decided status and the matching write behaviour', async () => {
       tokenFindFirst.mockResolvedValue(row.token);
+      if (row.admin) currentUser.isAdmin = true;
+      if (row.userType) agentUserType = row.userType;
 
       const body =
         row.mode === 'username'

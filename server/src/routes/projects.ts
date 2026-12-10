@@ -18,7 +18,7 @@ import { emitTaskAssignedIfAgent } from "../services/taskPushService";
 import { pluginManager } from "../plugins/manager";
 import { asJsonObject } from "./agentMemoryFormat";
 import { addProjectTeamMembersAndLoad } from "../lib/projectTeam";
-import { assertAgentVisibleTo } from "../utils/agentVisibility";
+import { checkAgentVisibility } from "../utils/agentVisibility";
 import { generateInviteCode } from "../lib/inviteRedemption";
 import {
   isAllowedUploadMimeType,
@@ -1326,7 +1326,7 @@ router.post("/:id/team", authenticate, async (req, res) => {
     });
     if (!user) return res.status(404).json({ error: "User not found" });
 
-    const visibility = await assertAgentVisibleTo(user, req.user!);
+    const visibility = await checkAgentVisibility(user, req.user!);
     if (!visibility.allowed) {
       return res.status(403).json({ error: visibility.error });
     }
@@ -1414,7 +1414,7 @@ router.post("/:id/team/invite", authenticate, async (req, res) => {
         });
       }
 
-      const visibilityByUsername = await assertAgentVisibleTo(
+      const visibilityByUsername = await checkAgentVisibility(
         targetUser,
         req.user!,
       );
@@ -1519,7 +1519,7 @@ router.post("/:id/team/invite", authenticate, async (req, res) => {
       return res.status(404).json({ error: "Agent not found" });
     }
 
-    const visibility = await assertAgentVisibleTo(agentUser, req.user!);
+    const visibility = await checkAgentVisibility(agentUser, req.user!);
     if (!visibility.allowed) {
       return res.status(403).json({ error: visibility.error });
     }

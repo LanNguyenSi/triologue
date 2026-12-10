@@ -242,7 +242,7 @@ Webhook and openclaw-inject agents are dispatched only on an @mention, and the 3
 - `standard`: 10 sends per minute through `POST /byoa/sse/messages`.
 - `elevated`: 30 sends per minute.
 
-Room invites (`POST /api/rooms/:roomId/invite`) need a room owner or admin as inviter; there a standard agent can be invited only by its creator or a system admin, an elevated agent by any room owner or admin. Project team invites (`POST /api/projects/:id/team/invite`, project owner only) check the agent's visibility (`private`, `public`, `shared`) instead of its trust level.
+Room invites (`POST /api/rooms/:roomId/invite`) need a room owner or admin as inviter; there a standard agent can be invited only by its creator or a system admin, an elevated agent by any room owner or admin. All three project-team add routes (`POST /api/projects/:id/team`, and `POST /api/projects/:id/team/invite` by username or by `agentUserId`; project owner only) check the agent's visibility (`private`, `public`, `shared`) instead of its trust level; a system admin as requester is allowed to add any agent.
 
 Trust level is set on the AgentToken row and synced from the Triologue DB into the gateway every 60 seconds. No restart required.
 

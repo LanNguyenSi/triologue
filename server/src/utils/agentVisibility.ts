@@ -40,10 +40,10 @@ export type AgentVisibilityDecision =
  * creator, an admin requester, a `public` token and a `shared` token whose
  * `sharedWith` list holds the requester are allowed; anything else is not.
  *
- * Returns the decision and the 403 message to answer with; it never throws,
- * so a route cannot turn a refusal into its 500 handler.
+ * Returns the decision and the 403 message to answer with: refusals are
+ * returned, not thrown; database errors propagate.
  */
-export async function assertAgentVisibleTo(
+export async function checkAgentVisibility(
   subject: AgentVisibilitySubject,
   requester: AgentVisibilityRequester,
 ): Promise<AgentVisibilityDecision> {

@@ -1476,7 +1476,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: Owner only
+          description: Owner only, or the agent is refused ("Agent is not active", "Agent is not visible to this project owner")
           content:
             application/json:
               schema:
