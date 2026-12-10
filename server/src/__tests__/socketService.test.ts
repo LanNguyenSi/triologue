@@ -86,6 +86,8 @@ jest.mock('../services/mentionLimiter', () => ({
 }));
 
 jest.mock('../services/inboxService', () => ({
+  // The real handle extraction: the quota check must read mentions the way the inbox does.
+  extractMentionHandles: jest.requireActual('../services/inboxService').extractMentionHandles,
   createMentionInboxItems: jest.fn().mockResolvedValue(undefined),
 }));
 
@@ -106,6 +108,7 @@ import prisma from '../lib/prisma';
 import { socketHandler } from '../services/socketService';
 import { disconnectUserSockets } from '../lib/sessionToken';
 import { consumeMention } from '../services/mentionLimiter';
+import { createMentionInboxItems } from '../services/inboxService';
 import { logger } from '../utils/logger';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -870,6 +873,75 @@ describe('socketHandler, message:send: thread replies', () => {
 // so a send whose content carries either is refused on the error channel with
 // the reason, before any query, instead of reaching the insert and ending in
 // the catch's generic "Failed to send message".
+describe('socketHandler, message:send: mention quota', () => {
+  async function setupMember() {
+    (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({
+      userId: 'user-1',
+      roomId: 'room-1',
+    });
+    const { io, getConnectionHandler } = buildMockIo();
+    socketHandler(io as never, prisma as never, mockRedis);
+    const socket = buildMockSocket({ token: makeValidJwt('user-1'), userId: 'user-1' });
+    socket.userId = 'user-1';
+    socket.username = 'testuser';
+    socket.userType = 'HUMAN';
+    await getConnectionHandler()(socket);
+    return { socket };
+  }
+
+  function agentsInRoom(...keys: string[]) {
+    (prisma.agentToken.findMany as jest.Mock).mockResolvedValue(
+      keys.map((mentionKey) => ({ mentionKey, createdById: 'someone-else', quotaExempt: false })),
+    );
+  }
+
+  it.each([
+    ['a longer handle that merely starts with the key', 'tri', 'ask @trilogue about it', 0],
+    ['an e-mail address containing @ and the key letter', 'a', 'mail x@abc.de now', 0],
+    ['a handle that only contains the key', 'bot', 'hi @robot', 0],
+    ['the exact handle', 'trio', 'ask @trio about it', 1],
+    ['the exact handle in other case', 'trio', 'ask @TRIO about it', 1],
+    ['the exact handle with trailing punctuation', 'trio', '@trio, please', 1],
+  ])('%s', async (_label, key, content, expected) => {
+    agentsInRoom(key);
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content, roomId: 'room-1' });
+
+    expect(consumeMention as jest.Mock).toHaveBeenCalledTimes(expected);
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a spent budget still stores the message, warns the sender and skips the mention handling', async () => {
+    (consumeMention as jest.Mock).mockResolvedValueOnce({
+      allowed: false,
+      current: 15,
+      limit: 15,
+      needsWarning: false,
+    });
+    agentsInRoom('helper');
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content: 'hey @helper', roomId: 'room-1' });
+
+    expect(socket.emit).toHaveBeenCalledWith(
+      'mention:warning',
+      expect.objectContaining({ type: 'limit_reached' }),
+    );
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    expect(createMentionInboxItems as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('a message within budget still gets its mention handling (control)', async () => {
+    agentsInRoom('helper');
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content: 'hey @helper', roomId: 'room-1' });
+
+    expect(createMentionInboxItems as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('socketHandler, message:send: content Postgres cannot store', () => {
   async function setupMember() {
     (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({

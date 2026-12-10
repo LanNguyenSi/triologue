@@ -3,7 +3,7 @@ import { PrismaClient, MessageType, Prisma } from "@prisma/client";
 import jwt from "jsonwebtoken";
 import { logger } from "../utils/logger";
 import { consumeMention } from "./mentionLimiter";
-import { createMentionInboxItems } from "./inboxService";
+import { createMentionInboxItems, extractMentionHandles } from "./inboxService";
 import {
   getLinkedProjectStatus,
   isRoomWriteBlocked,
@@ -294,6 +294,10 @@ export function socketHandler(
           requestedThreadId = thread.id;
         }
 
+        // Set when the daily mention budget is spent: the message is still
+        // stored and delivered, only its mention handling is skipped.
+        let mentionBudgetSpent = false;
+
         // Check for AGENT @mentions and rate limit (only for human senders)
         if (socket.userType === 'HUMAN') {
           // Load all active agents in this room
@@ -308,14 +312,15 @@ export function socketHandler(
             select: { mentionKey: true, createdById: true, quotaExempt: true },
           });
 
-          // Lowercase once for case-insensitive mention matching below
-          const contentLower = data.content.toLowerCase();
+          // Same extraction the inbox uses: exact handles, never substrings
+          // (so `@trilogue` is not `@trio`, and `x@abc.de` mentions nobody).
+          const mentionedHandles = new Set(extractMentionHandles(data.content));
 
           // Only count against quota for agents that are:
           // 1. NOT owned by the sender (own agents = own cost)
           // 2. NOT quota-exempt (e.g. local LLM agents)
           const hasBillableMention = activeAgents.some((agent) =>
-            contentLower.includes(`@${agent.mentionKey.toLowerCase()}`)
+            mentionedHandles.has(agent.mentionKey.toLowerCase())
             && agent.createdById !== socket.userId
             && !agent.quotaExempt
           );
@@ -332,10 +337,10 @@ export function socketHandler(
                 remaining: 0,
                 message: `⚠️ Daily mention limit reached (${limitCheck.current}/${limitCheck.limit}). Resets at midnight UTC.`,
               });
-              return; // Don't process the mention
+              mentionBudgetSpent = true; // Keep the message, skip its mentions
             }
 
-            if (limitCheck.needsWarning) {
+            if (limitCheck.allowed && limitCheck.needsWarning) {
               // Warning threshold reached — emit as dedicated event (toast),
               // not as a chat message, to avoid race conditions with the
               // user's own message being rendered simultaneously.
@@ -421,15 +426,17 @@ export function socketHandler(
           messageType: message.messageType,
         });
 
-        await createMentionInboxItems({
-          roomId: data.roomId,
-          actorId: socket.userId!,
-          content: data.content || "",
-          messageId: message.id,
-          io,
-        }).catch((error) => {
-          logger.warn(`Failed to create mention inbox items: ${error}`);
-        });
+        if (!mentionBudgetSpent) {
+          await createMentionInboxItems({
+            roomId: data.roomId,
+            actorId: socket.userId!,
+            content: data.content || "",
+            messageId: message.id,
+            io,
+          }).catch((error) => {
+            logger.warn(`Failed to create mention inbox items: ${error}`);
+          });
+        }
 
         // Store in Redis for caching. The message was already created and
         // broadcast above, so this is a best-effort cache warm, not part of

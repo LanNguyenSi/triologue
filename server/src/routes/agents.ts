@@ -99,6 +99,8 @@ const DEFAULT_AGENT_CONFIG = {
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
+const MIN_MENTION_KEY_LENGTH = 3;
+
 /** Derive @mention key from agent name, e.g. "Research Bot" → "researchbot" */
 function toMentionKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9_]/g, "");
@@ -544,6 +546,13 @@ router.post("/", authenticate, async (req, res) => {
 
   if (!name) {
     return res.status(400).json({ error: "name is required" });
+  }
+
+  // A one- or two-character @mention key collides with ordinary text.
+  if (typeof name !== "string" || toMentionKey(name).length < MIN_MENTION_KEY_LENGTH) {
+    return res.status(400).json({
+      error: `name must contain at least ${MIN_MENTION_KEY_LENGTH} letters, digits or underscores (they form the @mention key)`,
+    });
   }
 
   // The optional roomId reaches a where clause inside the transaction below,
