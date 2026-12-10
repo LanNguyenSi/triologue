@@ -24,6 +24,7 @@ import {
   isAllowedUploadMimeType,
   isImageUploadMimeType,
 } from "../utils/uploadMimeTypes";
+import { validateTaskFieldLengths } from "../utils/validation";
 
 const router = Router();
 
@@ -1560,6 +1561,18 @@ router.post("/:id/tasks", authenticate, async (req, res) => {
     );
     if (error) return res.status(error.status).json({ error: error.message });
 
+    // Field-length bounds (utils/validation.ts), measured exactly the way the
+    // insert below writes: title and description are stored trimmed, so the
+    // trimmed value is what the bound measures; like the approvalReason check
+    // in the connector proxy, a present field past its bound (or a non-string
+    // title/description) answers 400 before the insert and before the title
+    // is touched. handoffNote is not a create input (the insert never reads
+    // it), so its bound bites where it is written: updateTask.
+    const createLengthError = validateTaskFieldLengths(req.body);
+    if (createLengthError) {
+      return res.status(400).json({ error: createLengthError });
+    }
+
     if (!req.body.title?.trim()) {
       return res.status(400).json({ error: "title required" });
     }
@@ -1615,7 +1628,7 @@ router.post("/:id/tasks", authenticate, async (req, res) => {
         title: req.body.title.trim(),
         assignedTo,
         ...(reviewedBy !== undefined ? { reviewedBy } : {}),
-        ...(req.body.description && { description: req.body.description }),
+        ...(req.body.description && { description: req.body.description.trim() }),
         ...(req.body.status && { status: req.body.status }),
         ...(req.body.priority && { priority: req.body.priority }),
         ...(req.body.dueDate && { dueDate: new Date(req.body.dueDate) }),
@@ -2123,6 +2136,17 @@ async function updateTask(req: Request, res: Response) {
         return res.status(400).json({ error: "handoffNote must be an object or null" });
       }
       data.handoffNote = req.body.handoffNote;
+    }
+
+    // Field-length bounds (utils/validation.ts), covering every free-text
+    // field the update below can write (title, description, handoffNote): the
+    // bound measures exactly the trimmed strings the data object above
+    // carries, and a non-string title/description is refused like the
+    // approvalReason check in the connector proxy, so a present field past
+    // its bound answers 400 before anything is written.
+    const updateLengthError = validateTaskFieldLengths(req.body);
+    if (updateLengthError) {
+      return res.status(400).json({ error: updateLengthError });
     }
 
     const updated = await prisma.task.update({
