@@ -2,9 +2,8 @@ import { Server as SocketIOServer, Socket } from "socket.io";
 import { PrismaClient, MessageType, Prisma } from "@prisma/client";
 import jwt from "jsonwebtoken";
 import { logger } from "../utils/logger";
-import { consumeMention } from "./mentionLimiter";
+import { applyMentionQuota } from "./mentionQuota";
 import { createMentionInboxItems } from "./inboxService";
-import { mentionsHandle } from "../utils/mentions";
 import {
   getLinkedProjectStatus,
   isRoomWriteBlocked,
@@ -309,60 +308,36 @@ export function socketHandler(
           requestedThreadId = thread.id;
         }
 
-        // Check for AGENT @mentions and rate limit (only for human senders)
-        if (socket.userType === 'HUMAN') {
-          // Load all active agents in this room
-          const activeAgents = await prisma.agentToken.findMany({
-            where: {
-              isActive: true,
-              status: 'active',
-              agentUser: {
-                participations: { some: { roomId: data.roomId } },
-              },
-            },
-            select: { mentionKey: true, createdById: true, quotaExempt: true, agentUser: { select: { username: true } } },
+        // Daily mention quota (human senders only), shared with the batch and
+        // upload paths. A spent budget refuses the message before it is stored.
+        const quota = await applyMentionQuota(prisma, {
+          senderId: socket.userId!,
+          senderUserType: socket.userType!,
+          roomId: data.roomId,
+          content: data.content,
+        });
+        if (!quota.allowed) {
+          // Limit exceeded: notify sender via dedicated event (localized on client)
+          socket.emit('mention:warning', {
+            type: 'limit_reached',
+            current: quota.current,
+            limit: quota.limit,
+            remaining: 0,
+            message: `⚠️ Daily mention limit reached (${quota.current}/${quota.limit}). Resets at midnight UTC.`,
           });
-
-          // Only count against quota for agents that are:
-          // 1. NOT owned by the sender (own agents = own cost)
-          // 2. NOT quota-exempt (e.g. local LLM agents)
-          const hasBillableMention = activeAgents.some((agent) =>
-            // Same rule the agent gateway uses to dispatch the agent, so a
-            // message that triggers an agent is billed and one that does not is not.
-            (mentionsHandle(data.content, agent.mentionKey) || mentionsHandle(data.content, agent.agentUser.username))
-            && agent.createdById !== socket.userId
-            && !agent.quotaExempt
-          );
-
-          if (hasBillableMention) {
-            const limitCheck = await consumeMention(socket.userId!);
-
-            if (!limitCheck.allowed) {
-              // Limit exceeded — notify sender via dedicated event (localized on client)
-              socket.emit('mention:warning', {
-                type: 'limit_reached',
-                current: limitCheck.current,
-                limit: limitCheck.limit,
-                remaining: 0,
-                message: `⚠️ Daily mention limit reached (${limitCheck.current}/${limitCheck.limit}). Resets at midnight UTC.`,
-              });
-              return; // Don't process the mention
-            }
-
-            if (limitCheck.needsWarning) {
-              // Warning threshold reached — emit as dedicated event (toast),
-              // not as a chat message, to avoid race conditions with the
-              // user's own message being rendered simultaneously.
-              const remaining = limitCheck.limit - limitCheck.current;
-              socket.emit('mention:warning', {
-                type: 'threshold',
-                current: limitCheck.current,
-                limit: limitCheck.limit,
-                remaining,
-                message: `ℹ️ ${remaining} mentions remaining today (${limitCheck.current}/${limitCheck.limit}).`,
-              });
-            }
-          }
+          return; // Don't process the mention
+        }
+        if (quota.warning) {
+          // Warning threshold reached: emit as dedicated event (toast),
+          // not as a chat message, to avoid race conditions with the
+          // user's own message being rendered simultaneously.
+          socket.emit('mention:warning', {
+            type: 'threshold',
+            current: quota.warning.current,
+            limit: quota.warning.limit,
+            remaining: quota.warning.remaining,
+            message: `ℹ️ ${quota.warning.remaining} mentions remaining today (${quota.warning.current}/${quota.warning.limit}).`,
+          });
         }
 
         // Create message. A thread reply bumps the thread's counters in the

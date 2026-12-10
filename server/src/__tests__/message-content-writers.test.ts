@@ -17,6 +17,12 @@
  * their classification; the other files carry their classification in this
  * table only, so sources this task must not touch stay untouched.
  *
+ * The same inventory is kept for the daily mention quota: every file that
+ * emits `message:new` is classified as quota-checked (it calls
+ * applyMentionQuota before the write) or exempt because its sender is an
+ * agent or the system, which the quota never bills (only human senders are).
+ * A new emitter makes the emitter assertion fail until it is classified.
+ *
  * A new writer makes the first assertion fail; whoever adds it bounds the
  * content (or records why no bound applies), records the classification here
  * and, for a site that bounds its own caller text, adds the comment too.
@@ -87,4 +93,68 @@ describe('message.content writers', () => {
       expect(markerLines[0]).toContain(`message-writer: ${classification}`);
     },
   );
+});
+
+type QuotaClassification =
+  | 'quota-checked'
+  | 'agent sender'
+  | 'system sender'
+  | 'human sender, unbilled';
+
+// A human can reach the first three files. The agent and system emitters write
+// as an agent or as the system, never as a human, so the human-only quota does
+// not apply to them. Two exceptions to read with care:
+// - salesWorkbenchPlugin and moduleRuntimeService write as the gateway system
+//   user, but fall back to the human (releasedBy, startedBy) when that user
+//   row is missing, so "system sender" holds only while the row exists.
+// - resultRouterService writes the task status summary with the human who
+//   changed the status as sender. That path is not billed (an open gap, kept
+//   visible here instead of being labelled as a system sender).
+const EXPECTED_EMITTERS: Record<string, QuotaClassification> = {
+  'connectors/proxy.ts': 'agent sender',
+  'plugins/builtin/salesWorkbenchPlugin.ts': 'system sender',
+  'plugins/moduleRuntimeService.ts': 'system sender',
+  'routes/agents.ts': 'agent sender',
+  'routes/batch.ts': 'quota-checked',
+  'routes/upload.ts': 'quota-checked',
+  'services/resultRouterService.ts': 'human sender, unbilled',
+  'services/socketService.ts': 'quota-checked',
+};
+
+// message:new emits per file. A quota-checked file bills one send path; a
+// second emit there would be a second path that nothing bills.
+const EXPECTED_EMIT_COUNT: Record<string, number> = {
+  'routes/batch.ts': 1,
+  'routes/upload.ts': 1,
+  'services/socketService.ts': 1,
+};
+
+const EMIT_MARKERS = ["'message:new'", '"message:new"'];
+const QUOTA_CALL = 'applyMentionQuota(';
+
+describe('message:new emitters and the daily mention quota', () => {
+  it('pins the exact set of files that emit message:new', () => {
+    const emitters = sourceFiles(SRC_DIR)
+      .filter((relative) => {
+        const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
+        return EMIT_MARKERS.some((marker) => content.includes(marker));
+      })
+      .sort();
+    expect(emitters).toEqual(Object.keys(EXPECTED_EMITTERS).sort());
+  });
+
+  it.each(Object.entries(EXPECTED_EMITTERS))('%s is %s', (relative, classification) => {
+    const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
+    // A quota-checked file calls the shared helper; an exempt one must not
+    // claim to (a stale classification would hide a writer that dropped it).
+    expect(content.includes(QUOTA_CALL)).toBe(classification === 'quota-checked');
+  });
+});
+
+describe('quota-checked files emit message:new once', () => {
+  it.each(Object.entries(EXPECTED_EMIT_COUNT))('%s emits %i time(s)', (relative, count) => {
+    const content = fs.readFileSync(path.join(SRC_DIR, relative), 'utf8');
+    const emits = EMIT_MARKERS.reduce((sum, marker) => sum + content.split(marker).length - 1, 0);
+    expect(emits).toBe(count);
+  });
 });

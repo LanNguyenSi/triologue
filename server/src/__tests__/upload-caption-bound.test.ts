@@ -15,6 +15,12 @@
  *   - absent, empty and blank captions keep the base behaviour: the stored
  *     content falls back to "" or keeps the blanks as given
  *
+ * The caption is also message content a mention can hide in, so the same file
+ * pins the daily mention quota of the upload path (the shared helper
+ * services/mentionQuota.ts driven through the route): a caption over the limit
+ * answers 429 {error, current, limit}, the file is unlinked and nothing is
+ * stored; a warning-threshold hit shows as `mentionWarning` in the response.
+ *
  * Mutation-check intent: removing the length check turns the 10,001 test
  * green-through (a message is created); removing the unlink on a refusal
  * turns its unlink assertion red; removing the non-string check turns the
@@ -43,7 +49,12 @@ jest.mock('../lib/prisma', () => ({
     message: { create: jest.fn() },
     room: { update: jest.fn() },
     project: { findFirst: jest.fn() },
+    agentToken: { findMany: jest.fn() },
   },
+}));
+
+jest.mock('../services/mentionLimiter', () => ({
+  consumeMention: jest.fn(),
 }));
 
 jest.mock('../utils/logger', () => ({
@@ -73,6 +84,7 @@ import fs from 'fs';
 import path from 'path';
 import prisma from '../lib/prisma';
 import { uploadRoutes } from '../routes/upload';
+import { consumeMention } from '../services/mentionLimiter';
 
 // Accepted uploads land in the real server/uploads directory; remove the file
 // each mocked create reveals was written, as upload.test.ts does.
@@ -145,6 +157,8 @@ beforeEach(() => {
   });
   (prisma.message.create as jest.Mock).mockResolvedValue(CREATED_MESSAGE);
   (prisma.room.update as jest.Mock).mockResolvedValue({});
+  (prisma.agentToken.findMany as jest.Mock).mockResolvedValue([]);
+  (consumeMention as jest.Mock).mockResolvedValue({ allowed: true, current: 1, limit: 15, needsWarning: false });
 });
 
 const postWithCaption = (app: express.Express, ...captionFields: Array<[string, string]>) => {
@@ -247,5 +261,59 @@ describe('POST /upload: caption content bound', () => {
     expect(res.status).toBe(200);
     const content = (prisma.message.create as jest.Mock).mock.calls[0][0].data.content;
     expect(content).toBe('');
+  });
+});
+
+describe('POST /upload: daily mention quota on the caption', () => {
+  const HELPER = [{ mentionKey: 'helper', createdById: 'someone-else', quotaExempt: false, agentUser: { username: 'helper-agent' } }];
+
+  beforeEach(() => {
+    (prisma.agentToken.findMany as jest.Mock).mockResolvedValue(HELPER);
+  });
+
+  it('answers 429 over the limit, unlinks the file and stores no message', async () => {
+    (consumeMention as jest.Mock).mockResolvedValueOnce({ allowed: false, current: 15, limit: 15, needsWarning: false });
+    const unlinkSpy = jest.spyOn(fs, 'unlinkSync');
+
+    const res = await postWithCaption(buildApp(), ['caption', 'look @helper']);
+
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({
+      error: 'Daily mention limit reached (15/15). Resets at midnight UTC.',
+      current: 15,
+      limit: 15,
+    });
+    expect(unlinkSpy).toHaveBeenCalledTimes(1);
+    expect(unlinkSpy).toHaveBeenCalledWith(expect.stringMatching(/\.png$/));
+    expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
+    expect(prisma.room.update as jest.Mock).not.toHaveBeenCalled();
+    unlinkSpy.mockRestore();
+  });
+
+  it('stores the message and answers with mentionWarning at the warning threshold', async () => {
+    (consumeMention as jest.Mock).mockResolvedValueOnce({ allowed: true, current: 12, limit: 15, needsWarning: true });
+
+    const res = await postWithCaption(buildApp(), ['caption', 'look @helper']);
+
+    expect(res.status).toBe(200);
+    expect(res.body.mentionWarning).toEqual({ current: 12, limit: 15, remaining: 3 });
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a caption without a billable mention costs no credit and carries no warning field', async () => {
+    const res = await postWithCaption(buildApp(), ['caption', 'just a photo']);
+
+    expect(res.status).toBe(200);
+    expect(res.body.mentionWarning).toBeUndefined();
+    expect(consumeMention as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('a non-HUMAN sender is not charged for a mention in the caption', async () => {
+    currentUser = { ...currentUser, userType: 'AI_AGENT' };
+
+    const res = await postWithCaption(buildApp(), ['caption', 'look @helper']);
+
+    expect(res.status).toBe(200);
+    expect(consumeMention as jest.Mock).not.toHaveBeenCalled();
   });
 });
