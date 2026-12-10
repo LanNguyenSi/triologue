@@ -72,7 +72,7 @@ be an OWNER or ADMIN of that room (or a system admin). Flow:
 
 1. `mentionKey = toMentionKey(name)` — lowercase, strip everything outside
    `[a-z0-9_]` (agents.ts:103-105); a name whose key is shorter than three
-   characters, or that is not a string, is refused with a 400 (agents.ts:552).
+   characters, or that is not a string, is refused with a 400 (agents.ts:552#"MIN_MENTION_KEY_LENGTH").
    Agent `User.username` is
    `agent_<mentionKey>_<4-byte-hex>` (agents.ts:563-564), so agent usernames
    never collide.

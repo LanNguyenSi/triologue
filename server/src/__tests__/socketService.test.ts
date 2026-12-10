@@ -885,6 +885,8 @@ const MENTION_RULE_ROWS: [string, string, string, boolean][] = [
   ['longer word starting with the handle', '@trilogue', 'tri', false],
   ['e-mail address ending in a dot part', 'x@helper.de', 'helper', false],
   ['e-mail address', 'email@helper', 'helper', false],
+  ['dot before the at sign', 'first.@helper', 'helper', false],
+  ['hyphen before the at sign', 'a-@helper', 'helper', false],
   ['no at sign', 'helper', 'helper', false],
   ['a dot in the handle is literal', '@helperzx', 'helper.x', false],
   ['empty content', '', 'helper', false],
