@@ -106,6 +106,20 @@ function toMentionKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9_]/g, "");
 }
 
+/**
+ * Add an agent to the project team of the room's linked project.
+ *
+ * This is the admin lifecycle route (its only caller is PUT /:id/rooms, behind
+ * requireAdmin), so no agent-visibility check is applied here and that is the
+ * correct scope: the visibility rule exists to stop a non-admin requester from
+ * acting on a foreign private agent, and checkAgentVisibility lets an admin
+ * requester see every agent anyway (its admin allowance). An admin placing an
+ * agent into a room is therefore always able to see it. Unlike the room-invite
+ * route (server/src/lib/projectTeam.ts syncLinkedProjectTeam), this route must
+ * keep syncing even for an agent whose token is not active, because it manages
+ * an agent's room membership across its whole lifecycle; gating on an active
+ * token here would be a behaviour change outside the invite-time rule.
+ */
 async function syncLinkedProjectTeam(roomId: string, userId: string) {
   const linkedProject = await prisma.project.findFirst({
     where: { roomId },

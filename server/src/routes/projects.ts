@@ -2054,6 +2054,11 @@ async function updateTask(req: Request, res: Response) {
       }
     }
 
+    // title is required: null is neither "absent" nor "cleared", so it is
+    // refused before String() could store the text "null".
+    if (req.body.title === null) {
+      return res.status(400).json({ error: "title required" });
+    }
     if (req.body.title !== undefined)
       data.title = String(req.body.title).trim();
     if (req.body.description !== undefined) {

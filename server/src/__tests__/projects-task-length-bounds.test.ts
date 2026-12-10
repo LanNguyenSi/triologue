@@ -152,6 +152,7 @@ type LengthCase = {
   status: number;
   error?: RegExp;
   stored?: Record<string, number>;
+  written?: Record<string, unknown>;
 };
 
 describe('POST /api/projects/:id/tasks - field length bounds', () => {
@@ -165,6 +166,11 @@ describe('POST /api/projects/:id/tasks - field length bounds', () => {
     { label: 'description padded past the bound (10,000 characters then 10,000 blanks)', body: { title: 'ok', description: `${'d'.repeat(DESCRIPTION_BOUND)}${' '.repeat(DESCRIPTION_BOUND)}` }, status: 201, stored: { description: DESCRIPTION_BOUND } },
     { label: 'description padded past the bound (10,001 characters then 10 blanks)', body: { title: 'ok', description: `${'d'.repeat(DESCRIPTION_BOUND + 1)}${' '.repeat(10)}` }, status: 400, error: /description must be a string of at most 10,000 characters/ },
     { label: 'handoffNote past the bound (10,001 serialised characters)', body: { title: 'ok', handoffNote: handoffNoteSized(HANDOFF_BOUND + 1) }, status: 400, error: /handoffNote must serialise to at most 10,000 characters/ },
+    { label: 'title null', body: { title: null }, status: 400, error: /title required/ },
+    { label: 'title as a number', body: { title: 5 }, status: 400, error: /title must be a string/ },
+    { label: 'title as an object', body: { title: { a: 1 } }, status: 400, error: /title must be a string/ },
+    { label: 'description as a number', body: { title: 'ok', description: 5 }, status: 400, error: /description must be a string/ },
+    { label: 'description as an array', body: { title: 'ok', description: ['d'] }, status: 400, error: /description must be a string/ },
   ];
 
   it.each(cases)('create with $label answers $status', async ({ body, status, error, stored }) => {
@@ -217,6 +223,8 @@ describe('PATCH/PUT task update - field length bounds', () => {
     { label: 'title padded past the bound (301 characters then 10 blanks)', body: { title: `${'x'.repeat(TITLE_BOUND + 1)}${' '.repeat(10)}` }, status: 400, error: /title must be a string of at most 300 characters/ },
     { label: 'title as a one-element array of 50,000 characters', body: { title: ['x'.repeat(50000)] }, status: 400, error: /title must be a string/ },
     { label: 'title as a number', body: { title: 5 }, status: 400, error: /title must be a string/ },
+    { label: 'title null', body: { title: null }, status: 400, error: /title required/ },
+    { label: 'description null (clears the description)', body: { description: null }, status: 200, written: { description: null } },
     { label: 'description at the bound (10,000 characters)', body: { description: 'd'.repeat(DESCRIPTION_BOUND) }, status: 200, stored: { description: DESCRIPTION_BOUND } },
     { label: 'description past the bound (10,001 characters)', body: { description: 'd'.repeat(DESCRIPTION_BOUND + 1) }, status: 400, error: /description must be a string of at most 10,000 characters/ },
     { label: 'description padded past the bound (10,000 characters then 5,000 blanks)', body: { description: `${'d'.repeat(DESCRIPTION_BOUND)}${' '.repeat(5000)}` }, status: 200, stored: { description: DESCRIPTION_BOUND } },
@@ -228,7 +236,7 @@ describe('PATCH/PUT task update - field length bounds', () => {
     { label: 'handoffNote null (clears the note)', body: { handoffNote: null }, status: 200 },
   ];
 
-  it.each(cases)('update with $label answers $status on both routes', async ({ body, status, error, stored }) => {
+  it.each(cases)('update with $label answers $status on both routes', async ({ body, status, error, stored, written: expectedWritten }) => {
     for (const run of updateRoutes) {
       const app = buildApp();
       (prisma.task.update as jest.Mock).mockClear();
@@ -240,7 +248,9 @@ describe('PATCH/PUT task update - field length bounds', () => {
         expect(prisma.task.update as jest.Mock).toHaveBeenCalledTimes(1);
         const written = (prisma.task.update as jest.Mock).mock.calls[0][0].data;
         for (const [field, value] of Object.entries(body)) {
-          if (field === 'title' || field === 'description') {
+          if (expectedWritten && field in expectedWritten) {
+            expect(written[field]).toBe(expectedWritten[field]);
+          } else if (field === 'title' || field === 'description') {
             expect(written[field]).toBe(String(value).trim());
           } else if (field === 'handoffNote') {
             expect(written[field]).toEqual(value);

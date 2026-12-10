@@ -233,7 +233,7 @@ export function validateMessageContextFields(
  * title or description that is neither a string nor null is refused outright,
  * the way the approvalReason check refuses non-strings, so no `String()`
  * coercion in a route can store past a bound that was never measured. A field
- * the body does not carry is not measured; null means "absent or cleared".
+ * the body does not carry is not measured; null passes here as "absent or cleared" (the task routes refuse a null title themselves, since a task needs one).
  * Returns the refusal message the route answers 400 with, or null when every
  * present field passes.
  */
