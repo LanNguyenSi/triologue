@@ -107,8 +107,8 @@ creator or admin only. The gateway bootstraps its agent roster from
 (agent username must be one of `SERVICE_ACCOUNT_USERNAMES` from
 `server/src/lib/serviceAccounts.ts`, i.e. `gateway` or `gateway-agent-001`,
 which public registration refuses; checked by the shared
-helper `authenticateGatewayCaller`, agents.ts:2931-2956, username check
-agents.ts:2943-2947; gateway-config calls it with `requireActive: false`, so
+helper `authenticateGatewayCaller`, agents.ts:2935-2960, username check
+agents.ts:2947-2951; gateway-config calls it with `requireActive: false`, so
 the gateway's own row is not checked for `isActive`), returns tokens,
 mentionKeys, webhook fields, trust, receiveMode for all
 `isActive && status:"active"` agents plus `previousToken` /
@@ -117,15 +117,15 @@ grace window); this replaced a static `agents.json`.
 
 ## Token rotation
 
-`POST /api/agents/:id/token/rotate` (agents.ts:2978-3042, appended after the
+`POST /api/agents/:id/token/rotate` (agents.ts:2982-3046, appended after the
 last route) rotates an agent's bearer token. It is deliberately NOT behind
 `authenticate`: a `byoa_` token satisfies that middleware (see
 [auth-and-authz-boundaries.md](auth-and-authz-boundaries.md)). Authorization is
 two headers at once: the gateway's own token in `Authorization`, via
 `authenticateGatewayCaller` with `requireActive: true` (the gateway's row must
-be `isActive` and `status: "active"`, agents.ts:2949-2954), AND the agent's
+be `isActive` and `status: "active"`, agents.ts:2953-2958), AND the agent's
 CURRENT token in `X-Agent-Token`, compared in constant time (`tokensEqual`,
-agents.ts:2959-2963; the check is agents.ts:3004-3006). The previous token is
+agents.ts:2963-2967; the check is agents.ts:3008-3010). The previous token is
 never accepted as proof, so a retry with the old token gets 403 and the route
 is not idempotent by design. `X-Agent-Token` is a confirmation, not an
 independent second credential: `gateway-config` hands every active agent's
@@ -158,20 +158,20 @@ created outside the API anyway (the seed never creates it, see
 A leaked gateway token has also exposed every active agent's current token
 through `gateway-config`, so those tokens need rotating as well.
 Unknown agent or deleted agent user is 404; a row that is not `isActive`/`active`,
-or whose agent `User` is not active, is 403 (agents.ts:2995-3001).
+or whose agent `User` is not active, is 403 (agents.ts:2999-3005).
 
 The swap is `rotateAgentToken` (services/agentTokenRotation.ts:97), an
 `updateMany` whose `where` is `{ id, token: currentToken, isActive: true,
 status: "active" }`: a compare-and-swap, so of two concurrent rotations exactly
 one matches and the loser gets 409, and a rotation that raced an admin reject or
 a delete matches nothing and does not commit either
-(`RotateConflictError`, agents.ts:3029). It moves the old token into
+(`RotateConflictError`, agents.ts:3033). It moves the old token into
 `AgentToken.previousToken` with `previousTokenExpiresAt = now + grace`; a second
 rotation overwrites that slot, so at most one previous token exists. Grace is
 300 s by default, `AGENT_TOKEN_ROTATE_GRACE_SECONDS` clamped to 30..3600
 (`rotateGraceMs`, services/agentTokenRotation.ts:30). Success is 200 with
 `Cache-Control: no-store` and `{ agentId, token, previousTokenExpiresAt,
-graceSeconds }`, and one `agent.token.rotate` audit row (agents.ts:3013-3019)
+graceSeconds }`, and one `agent.token.rotate` audit row (agents.ts:3017-3023)
 whose details carry `graceSeconds` and the expiry, never a token value.
 
 The previous token is honoured only at the bearer lookup sites, all through
@@ -254,22 +254,22 @@ learns about mentions; agents themselves see messages via the gateway stream.
 
 Three producers call `createMentionInboxItems`: the Socket.io handler
 (socketService.ts:424), agent REST sends `POST /api/agents/message`
-(agents.ts:2494), and file uploads with captions
+(agents.ts:2498), and file uploads with captions
 (`server/src/routes/upload.ts:177`).
 
-Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2273-2513)
+Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2277-2517)
 additionally enforce: the 10,000-character content bound, checked on the raw
 content before every check below and answered `400` with
-"Message cannot exceed 10,000 characters" (agents.ts:2309-2310),
+"Message cannot exceed 10,000 characters" (agents.ts:2313-2314),
 control-string filter (`NO_REPLY`, `HEARTBEAT_OK` →
-422, agents.ts:2182, agents.ts:2343-2352), room participation (agents.ts:2371-2378), an optional
+422, agents.ts:2186, agents.ts:2347-2356), room participation (agents.ts:2375-2382), an optional
 `threadId` that must name a thread of the room (looked up only after the
-participation check, agents.ts:2390-2400; a malformed value, including one with a NUL
-character or a lone surrogate, is refused earlier, agents.ts:2329-2339),
-and create the message as `messageType: "AI_RESPONSE"` (agents.ts:2414) with audit
-logging (agents.ts:2456, `threadId` in the details when one was used). A thread reply is
+participation check, agents.ts:2394-2404; a malformed value, including one with a NUL
+character or a lone surrogate, is refused earlier, agents.ts:2333-2343),
+and create the message as `messageType: "AI_RESPONSE"` (agents.ts:2418) with audit
+logging (agents.ts:2460, `threadId` in the details when one was used). A thread reply is
 inserted and the thread's `messageCount`/`lastActivity` bumped in one
-`$transaction` (agents.ts:2434-2446); a top-level message skips it.
+`$transaction` (agents.ts:2438-2450); a top-level message skips it.
 
 ## Agent presence
 
@@ -335,11 +335,11 @@ budget via `getMentionBudget` (mentionLimiter.ts:54-74), consumed by
 kept for backward compatibility — a call site using the old name is not a bug
 (though as of this commit no non-test call site remains).
 
-**2. Per-agent send limits** (agents.ts:2277-2368, in-memory, resets on
-restart): sliding 60s window (`AGENT_RATE_LIMIT_WINDOW_MS`, agents.ts:2185)
-capped at `config.maxMessagesPerMinute` (default 5, agents.ts:2277) → 429 with
+**2. Per-agent send limits** (agents.ts:2281-2372, in-memory, resets on
+restart): sliding 60s window (`AGENT_RATE_LIMIT_WINDOW_MS`, agents.ts:2189)
+capped at `config.maxMessagesPerMinute` (default 5, agents.ts:2281) → 429 with
 `retryAfterMs`; plus near-duplicate suppression per agent+room — Jaccard
 similarity ≥ 0.8 within 5s → 429 (`DEDUP_WINDOW_MS`,
-`DEDUP_SIMILARITY_THRESHOLD`, agents.ts:2183-2184, agents.ts:2354-2368; the remembered
-text is recorded only after the message is stored, agents.ts:2449-2454, so a send
+`DEDUP_SIMILARITY_THRESHOLD`, agents.ts:2187-2188, agents.ts:2358-2372; the remembered
+text is recorded only after the message is stored, agents.ts:2453-2458, so a send
 refused with 400 or 403 does not turn its corrected retry into a duplicate).

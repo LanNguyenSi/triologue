@@ -1789,7 +1789,11 @@ router.get("/tasks/:taskId/context", byoaAuth, async (req, res) => {
           task.projectId,
           task.project?.roomId || null,
         ),
-        ...(await buildConnectorActions(task.createdBy, task.id)),
+        // A room member who is not the assignee must not make the server
+        // resolve the task creator's integration token.
+        ...(task.assignedTo === agentToken.userId
+          ? await buildConnectorActions(task.createdBy, task.id)
+          : []),
       ],
       constraints: {
         maxMessageLength: 4000,
