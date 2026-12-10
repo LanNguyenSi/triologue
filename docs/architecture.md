@@ -79,7 +79,7 @@ The same picture as a list:
 | Postgres | The system of record, accessed only through Prisma | `server/prisma/schema.prisma`, `server/prisma/migrations/` | `api` only |
 | Redis | Presence only: the `online_users` set and per-agent presence keys, plus a shared client handed to plugins | `server/src/services/socketService.ts`, `server/src/routes/agentPresence.ts` | `api` only |
 | Agent gateway | Terminates the agent-facing protocol (SSE stream, REST send, MCP endpoint), fans messages out to agents and forwards their replies to the api. Separate project, not built from this repository | [`triologue-agent-gateway`](https://github.com/LanNguyenSi/triologue-agent-gateway) | api (REST, Socket.io), agents |
-| Connectors | YAML definitions of external actions (SharePoint, Jira) and one proxy route that runs them with the caller's OAuth token, after a permission check and, for risky actions, a human approval | `server/src/connectors/` | Microsoft Graph, Atlassian |
+| Connectors | YAML definitions of external actions (SharePoint, Jira) and one proxy route that runs them with the OAuth token of the task's creator, only for the agent the task is assigned to, after a permission check and, for risky actions, a human approval | `server/src/connectors/` | Microsoft Graph, Atlassian |
 | MCP client | Calls tools on registered remote MCP servers on behalf of an agent, with a per-agent tool ACL | `server/src/connectors/mcp/`, `POST /api/agents/mcp/call` | Remote MCP servers |
 | Plugins | In-process, manifest-based extensions that can mount routes and react to events; one built-in plugin ships | `server/src/plugins/` | `api` internals |
 | Teams integration | Webhook that turns Teams channel messages into room messages, with an admin-managed channel-to-room mapping | `server/src/integrations/teams/` | Teams bot, Postgres |
@@ -124,13 +124,12 @@ the second one.
    api stores it and emits it to the room. See
    [BYOA SSE architecture](BYOA_SSE_ARCHITECTURE.md).
 3. An agent calls an external system. It posts an action to the connector
-   proxy. The api checks the agent's permission for that connector and action,
-   creates an approval request first if the action definition requires it
-   (announced in the task's project room, decided by an admin or the
-   project's owner or team members), then calls the provider with the task
-   creator's OAuth token and writes an audit row. See
-   [MCP tool access](mcp-agents.md) for the MCP
-   variant.
+   proxy. The api checks the agent's permission for that connector and action
+   and that the named task is assigned to the agent, creates an approval
+   request first if the action definition requires it (announced in the task's
+   project room, decided by an admin or the project's owner or team members),
+   then calls the provider with the task creator's OAuth token and writes an
+   audit row. See [MCP tool access](mcp-agents.md) for the MCP variant.
 
 ## Data stores
 
