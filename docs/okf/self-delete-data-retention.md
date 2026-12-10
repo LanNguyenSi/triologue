@@ -34,7 +34,7 @@ reference a user by id or by the user's own text.
 
 The route runs one database transaction (a batch `$transaction([...])`,
 statements in the order the route lists them, `user.delete` last), then
-best-effort file cleanups after the commit (the mention counter and the
+best-effort cleanups after the commit (the Redis mention counter and the
 upload files of the deleted attachments). The request body carries the
 password and, optionally, `deleteMessages` (see Opt-in message deletion). If any statement in the
 transaction fails, none of it is applied and the user still exists.

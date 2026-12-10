@@ -210,6 +210,17 @@ describe('Redis unavailable: fail open, never throw', () => {
 });
 
 describe('getMentionBudget: read-only', () => {
+  it('caps the reported count at the limit when the stored count is higher', async () => {
+    redis.counters.set(keyFor('user-a'), 40);
+
+    await expect(getMentionBudget('user-a')).resolves.toEqual({
+      current: 15,
+      limit: 15,
+      remaining: 0,
+    });
+  });
+
+
   it('reports the remaining budget without incrementing', async () => {
     redis.counters.set(keyFor('user-a'), 5);
 
@@ -235,6 +246,12 @@ describe('removeMentionLimitEntry', () => {
 
   it('resolves false when the user has no counter', async () => {
     await expect(removeMentionLimitEntry('user-gone')).resolves.toBe(false);
+  });
+
+  it('rejects when no client was set', async () => {
+    setMentionRedis(null);
+
+    await expect(removeMentionLimitEntry('user-gone')).rejects.toThrow('no redis client');
   });
 
   it('rejects when Redis fails so the caller can log it', async () => {
