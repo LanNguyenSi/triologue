@@ -1192,7 +1192,7 @@ describe('socketHandler, message:send: aiContext and researchTag bounds', () => 
     expect(toEmit).not.toHaveBeenCalledWith('message:new', expect.anything());
   });
 
-  it('still refuses an over-long researchTag when an unbounded aiContext would pass on its own', async () => {
+  it('still refuses an over-long researchTag when an at-the-bound aiContext would pass on its own', async () => {
     // Both fields ride the same guard: one refused field must not slip
     // through because the other one is fine.
     const { socket } = await setupMember();

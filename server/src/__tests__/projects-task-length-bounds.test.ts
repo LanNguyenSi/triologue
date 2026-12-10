@@ -15,7 +15,11 @@
  * Mutation-check intent: neutralise either validateTaskFieldLengths guard in
  * routes/projects.ts, or turn a bound comparison in validation.ts into `>=`
  * -> the matching row below fails (the refused write runs, or the
- * at-the-bound write is refused).
+ * at-the-bound write is refused). The padded rows catch a bound that measures
+ * a different value than the one stored (raw measured against trimmed write,
+ * or the reverse: the stored length no longer equals the measured bound); the
+ * array/number rows catch a guard that skips a non-string the route still
+ * coerces with String() and stores unmeasured.
  */
 
 const currentUser = {
@@ -136,30 +140,49 @@ beforeEach(() => {
   (prisma.agentAuditLog.create as jest.Mock).mockResolvedValue({});
 });
 
+// handoffNote is not a create input (the insert never reads it); the row for
+// it pins that the shared guard still refuses it past the bound, so a future
+// create that writes the field cannot smuggle an oversized value. `stored`
+// states the exact length every present free-text field must have in the data
+// the route hands to prisma, so a bound that measures another value than the
+// one written (blanks included) fails here.
+type LengthCase = {
+  label: string;
+  body: Record<string, unknown>;
+  status: number;
+  error?: RegExp;
+  stored?: Record<string, number>;
+};
+
 describe('POST /api/projects/:id/tasks - field length bounds', () => {
-  // handoffNote is not a create input (the insert never reads it); the row
-  // for it pins that the shared guard still refuses it past the bound, so a
-  // future create that writes the field cannot smuggle an oversized value.
-  it.each([
-    ['title at the bound (300 characters)', { title: 'x'.repeat(TITLE_BOUND) }, 201, undefined],
-    ['title past the bound (301 characters)', { title: 'x'.repeat(TITLE_BOUND + 1) }, 400, /title must be a string of at most 300 characters/],
-    ['description at the bound (10,000 characters)', { title: 'ok', description: 'd'.repeat(DESCRIPTION_BOUND) }, 201, undefined],
-    ['description past the bound (10,001 characters)', { title: 'ok', description: 'd'.repeat(DESCRIPTION_BOUND + 1) }, 400, /description must be a string of at most 10,000 characters/],
-    ['handoffNote past the bound (10,001 serialised characters)', { title: 'ok', handoffNote: handoffNoteSized(HANDOFF_BOUND + 1) }, 400, /handoffNote must serialise to at most 10,000 characters/],
-  ])('create with %s answers %i', async (_label, body, expectedStatus, errorPattern) => {
+  const cases: LengthCase[] = [
+    { label: 'title at the bound (300 characters)', body: { title: 'x'.repeat(TITLE_BOUND) }, status: 201, stored: { title: TITLE_BOUND } },
+    { label: 'title past the bound (301 characters)', body: { title: 'x'.repeat(TITLE_BOUND + 1) }, status: 400, error: /title must be a string of at most 300 characters/ },
+    { label: 'title padded past the bound (300 characters then 10 blanks)', body: { title: `${'x'.repeat(TITLE_BOUND)}${' '.repeat(10)}` }, status: 201, stored: { title: TITLE_BOUND } },
+    { label: 'title padded past the bound (301 characters then 10 blanks)', body: { title: `${'x'.repeat(TITLE_BOUND + 1)}${' '.repeat(10)}` }, status: 400, error: /title must be a string of at most 300 characters/ },
+    { label: 'description at the bound (10,000 characters)', body: { title: 'ok', description: 'd'.repeat(DESCRIPTION_BOUND) }, status: 201, stored: { description: DESCRIPTION_BOUND } },
+    { label: 'description past the bound (10,001 characters)', body: { title: 'ok', description: 'd'.repeat(DESCRIPTION_BOUND + 1) }, status: 400, error: /description must be a string of at most 10,000 characters/ },
+    { label: 'description padded past the bound (10,000 characters then 10,000 blanks)', body: { title: 'ok', description: `${'d'.repeat(DESCRIPTION_BOUND)}${' '.repeat(DESCRIPTION_BOUND)}` }, status: 201, stored: { description: DESCRIPTION_BOUND } },
+    { label: 'description padded past the bound (10,001 characters then 10 blanks)', body: { title: 'ok', description: `${'d'.repeat(DESCRIPTION_BOUND + 1)}${' '.repeat(10)}` }, status: 400, error: /description must be a string of at most 10,000 characters/ },
+    { label: 'handoffNote past the bound (10,001 serialised characters)', body: { title: 'ok', handoffNote: handoffNoteSized(HANDOFF_BOUND + 1) }, status: 400, error: /handoffNote must serialise to at most 10,000 characters/ },
+  ];
+
+  it.each(cases)('create with $label answers $status', async ({ body, status, error, stored }) => {
     const app = buildApp();
 
     const res = await request(app).post('/api/projects/project-1/tasks').send(body);
 
-    expect(res.status).toBe(expectedStatus);
-    if (expectedStatus === 201) {
+    expect(res.status).toBe(status);
+    if (status === 201) {
       expect(prisma.task.create as jest.Mock).toHaveBeenCalledTimes(1);
       const created = (prisma.task.create as jest.Mock).mock.calls[0][0].data;
-      expect(created.title.length).toBeLessThanOrEqual(TITLE_BOUND);
+      for (const [field, length] of Object.entries(stored ?? {})) {
+        expect((created[field] as string).length).toBe(length);
+      }
     } else {
       expect(prisma.task.create as jest.Mock).not.toHaveBeenCalled();
-      expect(errorPattern).toBeInstanceOf(RegExp);
-      expect(res.body.error).toMatch(errorPattern!);
+      expect(error).toBeInstanceOf(RegExp);
+      expect(res.body.error).toMatch(error!);
     }
   });
 
@@ -178,42 +201,58 @@ describe('POST /api/projects/:id/tasks - field length bounds', () => {
 
 describe('PATCH/PUT task update - field length bounds', () => {
   // Both update endpoints mount the same handler; every row runs against
-  // both so neither mount can regress without a failing row.
+  // both so neither mount can regress without a failing row. The array and
+  // number rows carry a value past the bound in a form the handler used to
+  // coerce with String() without measuring it, so they answer 400 and write
+  // nothing.
   const updateRoutes = [
     (app: express.Express) => request(app).put('/api/projects/project-1/tasks/task-1'),
     (app: express.Express) => request(app).patch('/api/projects/tasks/task-1'),
   ];
 
-  it.each([
-    ['title at the bound (300 characters)', { title: 'x'.repeat(TITLE_BOUND) }, 200, undefined],
-    ['title past the bound (301 characters)', { title: 'x'.repeat(TITLE_BOUND + 1) }, 400, /title must be a string of at most 300 characters/],
-    ['description at the bound (10,000 characters)', { description: 'd'.repeat(DESCRIPTION_BOUND) }, 200, undefined],
-    ['description past the bound (10,001 characters)', { description: 'd'.repeat(DESCRIPTION_BOUND + 1) }, 400, /description must be a string of at most 10,000 characters/],
-    ['handoffNote at the bound (10,000 serialised characters)', { handoffNote: handoffNoteSized(HANDOFF_BOUND) }, 200, undefined],
-    ['handoffNote past the bound (10,001 serialised characters)', { handoffNote: handoffNoteSized(HANDOFF_BOUND + 1) }, 400, /handoffNote must serialise to at most 10,000 characters/],
-    ['handoffNote null (clears the note)', { handoffNote: null }, 200, undefined],
-  ])('update with %s answers %i on both routes', async (_label, body, expectedStatus, errorPattern) => {
+  const cases: LengthCase[] = [
+    { label: 'title at the bound (300 characters)', body: { title: 'x'.repeat(TITLE_BOUND) }, status: 200, stored: { title: TITLE_BOUND } },
+    { label: 'title past the bound (301 characters)', body: { title: 'x'.repeat(TITLE_BOUND + 1) }, status: 400, error: /title must be a string of at most 300 characters/ },
+    { label: 'title padded past the bound (300 characters then 10 blanks)', body: { title: `${'x'.repeat(TITLE_BOUND)}${' '.repeat(10)}` }, status: 200, stored: { title: TITLE_BOUND } },
+    { label: 'title padded past the bound (301 characters then 10 blanks)', body: { title: `${'x'.repeat(TITLE_BOUND + 1)}${' '.repeat(10)}` }, status: 400, error: /title must be a string of at most 300 characters/ },
+    { label: 'title as a one-element array of 50,000 characters', body: { title: ['x'.repeat(50000)] }, status: 400, error: /title must be a string/ },
+    { label: 'title as a number', body: { title: 5 }, status: 400, error: /title must be a string/ },
+    { label: 'description at the bound (10,000 characters)', body: { description: 'd'.repeat(DESCRIPTION_BOUND) }, status: 200, stored: { description: DESCRIPTION_BOUND } },
+    { label: 'description past the bound (10,001 characters)', body: { description: 'd'.repeat(DESCRIPTION_BOUND + 1) }, status: 400, error: /description must be a string of at most 10,000 characters/ },
+    { label: 'description padded past the bound (10,000 characters then 5,000 blanks)', body: { description: `${'d'.repeat(DESCRIPTION_BOUND)}${' '.repeat(5000)}` }, status: 200, stored: { description: DESCRIPTION_BOUND } },
+    { label: 'description padded past the bound (10,001 characters then 10 blanks)', body: { description: `${'d'.repeat(DESCRIPTION_BOUND + 1)}${' '.repeat(10)}` }, status: 400, error: /description must be a string of at most 10,000 characters/ },
+    { label: 'description as a one-element array of 50,000 characters', body: { description: ['d'.repeat(50000)] }, status: 400, error: /description must be a string/ },
+    { label: 'description as a number', body: { description: 5 }, status: 400, error: /description must be a string/ },
+    { label: 'handoffNote at the bound (10,000 serialised characters)', body: { handoffNote: handoffNoteSized(HANDOFF_BOUND) }, status: 200 },
+    { label: 'handoffNote past the bound (10,001 serialised characters)', body: { handoffNote: handoffNoteSized(HANDOFF_BOUND + 1) }, status: 400, error: /handoffNote must serialise to at most 10,000 characters/ },
+    { label: 'handoffNote null (clears the note)', body: { handoffNote: null }, status: 200 },
+  ];
+
+  it.each(cases)('update with $label answers $status on both routes', async ({ body, status, error, stored }) => {
     for (const run of updateRoutes) {
       const app = buildApp();
       (prisma.task.update as jest.Mock).mockClear();
 
       const res = await run(app).send(body);
 
-      expect(res.status).toBe(expectedStatus);
-      if (expectedStatus === 200) {
+      expect(res.status).toBe(status);
+      if (status === 200) {
         expect(prisma.task.update as jest.Mock).toHaveBeenCalledTimes(1);
         const written = (prisma.task.update as jest.Mock).mock.calls[0][0].data;
         for (const [field, value] of Object.entries(body)) {
-          if (field === 'description') {
+          if (field === 'title' || field === 'description') {
             expect(written[field]).toBe(String(value).trim());
           } else if (field === 'handoffNote') {
             expect(written[field]).toEqual(value);
           }
         }
+        for (const [field, length] of Object.entries(stored ?? {})) {
+          expect((written[field] as string).length).toBe(length);
+        }
       } else {
         expect(prisma.task.update as jest.Mock).not.toHaveBeenCalled();
-        expect(errorPattern).toBeInstanceOf(RegExp);
-        expect(res.body.error).toMatch(errorPattern!);
+        expect(error).toBeInstanceOf(RegExp);
+        expect(res.body.error).toMatch(error!);
       }
     }
   });

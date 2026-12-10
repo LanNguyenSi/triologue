@@ -130,12 +130,13 @@ export const roomSchemas = {
 export const MAX_MESSAGE_CONTENT_LENGTH = 10000;
 
 // The Message row also carries aiContext (Json) and researchTag (text), and
-// the Task row carries title, description and handoffNote. Every writer of
-// these fields takes its limit from the constants below, so no caller text
-// reaches an insert unbounded: the socket `message:send` handler measures
-// aiContext and researchTag (validateMessageContextFields), createTask and
-// updateTask measure title, description and handoffNote
-// (validateTaskFieldLengths).
+// the Task row carries title, description and handoffNote. The socket
+// `message:send` handler and the two task routes take their limits from the
+// constants below, so no caller text reaches their writes unbounded: the
+// socket handler measures aiContext and researchTag
+// (validateMessageContextFields), createTask and updateTask measure title,
+// description and handoffNote (validateTaskFieldLengths). Writers outside
+// these three (plugins) are out of scope here.
 export const MAX_AI_CONTEXT_SERIALIZED_LENGTH = 8192;
 export const MAX_RESEARCH_TAG_LENGTH = 100;
 export const MAX_TASK_TITLE_LENGTH = 300;
@@ -224,20 +225,35 @@ export function validateMessageContextFields(
 
 /**
  * The bound createTask and updateTask measure their free-text fields against
- * before the insert or update: title within `MAX_TASK_TITLE_LENGTH`,
- * description within `MAX_TASK_DESCRIPTION_LENGTH` (both trimmed, the way the
- * routes store them), handoffNote within
- * `MAX_TASK_HANDOFF_NOTE_SERIALIZED_LENGTH` characters serialised. A field
- * the body does not carry is not measured. Returns the refusal message the
- * route answers 400 with, or null when every present field passes.
+ * before the insert or update, so the bound always measures exactly the value
+ * the write stores: title within `MAX_TASK_TITLE_LENGTH`, description within
+ * `MAX_TASK_DESCRIPTION_LENGTH`, both trimmed because both routes store the
+ * trimmed value; handoffNote within
+ * `MAX_TASK_HANDOFF_NOTE_SERIALIZED_LENGTH` characters serialised. A present
+ * title or description that is neither a string nor null is refused outright,
+ * the way the approvalReason check refuses non-strings, so no `String()`
+ * coercion in a route can store past a bound that was never measured. A field
+ * the body does not carry is not measured; null means "absent or cleared".
+ * Returns the refusal message the route answers 400 with, or null when every
+ * present field passes.
  */
 export function validateTaskFieldLengths(body: {
   title?: unknown;
   description?: unknown;
   handoffNote?: unknown;
 }): string | null {
+  if (body.title !== undefined && body.title !== null && typeof body.title !== "string") {
+    return "title must be a string";
+  }
   if (typeof body.title === "string" && body.title.trim().length > MAX_TASK_TITLE_LENGTH) {
     return `title must be a string of at most ${thousands(MAX_TASK_TITLE_LENGTH)} characters`;
+  }
+  if (
+    body.description !== undefined &&
+    body.description !== null &&
+    typeof body.description !== "string"
+  ) {
+    return "description must be a string";
   }
   if (
     typeof body.description === "string" &&
