@@ -7,6 +7,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { createClient } from "redis";
+import { setMentionRedis } from "./services/mentionLimiter";
 
 import path from "path";
 import prisma from "./lib/prisma";
@@ -124,6 +125,10 @@ const redis = createClient({
 redis.on("error", (err) => {
   logger.warn("index.ts: redis client error", err);
 });
+
+// The mention budget counts in Redis through this same client; while Redis is
+// down its calls reject at once (offline queue off) and the limiter fails open.
+setMentionRedis(redis);
 
 pluginManager.initialize(
   {

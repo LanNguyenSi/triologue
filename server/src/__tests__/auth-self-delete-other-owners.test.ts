@@ -185,7 +185,7 @@ describeOrSkip('DELETE /api/auth/me and other owners projects', () => {
   let limiterSpy: jest.SpyInstance;
 
   beforeEach(async () => {
-    // The real data/mention-limits.json is not part of these tests.
+    // The real Redis mention counter is not part of these tests.
     limiterSpy = jest.spyOn(mentionLimiter, 'removeMentionLimitEntry').mockResolvedValue(false);
     ctx = undefined as unknown as Ctx;
     ctx = await setup();
