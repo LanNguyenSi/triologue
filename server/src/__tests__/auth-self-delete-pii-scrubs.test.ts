@@ -177,8 +177,8 @@ describeOrSkip('DELETE /api/auth/me personal-data scrubs', () => {
   let limiterSpy: jest.SpyInstance;
 
   beforeEach(async () => {
-    // Keep the real data/mention-limits.json out of these tests; the
-    // helper itself is covered by mentionLimiter-removal.test.ts and the
+    // Keep the real mention counter (Redis) out of these tests; the
+    // helper itself is covered by mentionLimiter.test.ts and the
     // last three tests below assert the route's use of it.
     limiterSpy = jest.spyOn(mentionLimiter, 'removeMentionLimitEntry').mockResolvedValue(false);
     ctx = await setup();

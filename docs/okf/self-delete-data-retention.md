@@ -20,7 +20,7 @@ sources:
   - server/src/__tests__/auth-self-delete-other-owners.test.ts
   - server/src/__tests__/auth-self-delete-remaining-decisions.test.ts
   - client/src/pages/SettingsPage.tsx
-  - server/src/__tests__/mentionLimiter-removal.test.ts
+  - server/src/__tests__/mentionLimiter.test.ts
 ---
 
 # Self-deletion data retention
@@ -34,7 +34,7 @@ reference a user by id or by the user's own text.
 
 The route runs one database transaction (a batch `$transaction([...])`,
 statements in the order the route lists them, `user.delete` last), then
-best-effort file cleanups after the commit (the mention-limits entry and the
+best-effort cleanups after the commit (the Redis mention counter and the
 upload files of the deleted attachments). The request body carries the
 password and, optionally, `deleteMessages` (see Opt-in message deletion). If any statement in the
 transaction fails, none of it is applied and the user still exists.
@@ -179,9 +179,9 @@ for a state that ends on the next reload.
   stays in its room with its `title` and its `rootMessageId`; readers see a
   null creator. A thread with a null creator can be resolved only by a room
   owner or admin or a system admin (`PATCH /api/rooms/:roomId/threads/:threadId`).
-- The user's entry in `server/data/mention-limits.json` is removed after the
-  commit, best effort: a failure is logged and never fails the request, and a
-  corrupt or unreadable file is left untouched.
+- The user's mention counter for the current UTC day (a Redis key) is removed
+  after the commit, best effort: a failure is logged and never fails the
+  request. Counters of earlier days have already expired at their UTC midnight.
 
 The scrubs of columns without a foreign key (`usedById`, `decidedBy`,
 `reviewedBy`, `teamMemberIds`, `sharedWith`) remove the id at deletion time
@@ -274,5 +274,5 @@ account that keeps its username, so registering it again answers 409), each
 with a control row of another user.
 `server/src/__tests__/auth-self-delete.test.ts` proves every statement rolls
 back when a later one fails, including the memory delete, the reassignment, the
-file unlink, the opt-in message scrub, the secret null and the agent rename. `server/src/__tests__/mentionLimiter-removal.test.ts`
-covers the file cleanup helper.
+file unlink, the opt-in message scrub, the secret null and the agent rename. `server/src/__tests__/mentionLimiter.test.ts`
+covers the counter cleanup helper.

@@ -317,21 +317,28 @@ are `@helper`); the agent gateway dispatches agents with the same rule
 (`isMentioned` in its `src/loop-guard.ts`). The mention is skipped when
 the agent is the sender's own (`createdById === socket.userId`) **or** the agent has `quotaExempt: true` (socketService.ts:314-321). Note the
 `quotaExempt` check lives in this caller, not in `mentionLimiter.ts`.
-`consumeMention(userId)` (mentionLimiter.ts:80-129): `DAILY_LIMIT = 15`,
-`WARNING_THRESHOLD = 12` (lines 6-7), UTC-day reset, blocks with
+`consumeMention(userId)` (mentionLimiter.ts:106-153): `DAILY_LIMIT = 15`,
+`WARNING_THRESHOLD = 12` (lines 3-4), UTC-day reset, blocks with
 `mention:warning` `{type:'limit_reached'}` and refuses the message (nothing is
 stored or broadcast, the handler returns before persistence) (socketService.ts:326-336); at exactly 12/15 emits
-`{type:'threshold'}` (338-350). The hardcoded `TRUSTED_IDS` literal
-(mentionLimiter.ts:19-24: Lan, Ice, Lava user cuids + `'gateway-system'`)
-bypasses the limiter entirely (limit `-1`). State is a flat JSON file
-`data/mention-limits.json` (`LIMITS_FILE`, mentionLimiter.ts:5) — **not** a
-Prisma table; per-userId `{date, count}` records, read-modify-write per
-message; when a user deletes their own account their entry is removed from that
-file best effort once the transaction commits (`removeMentionLimitEntry`,
-mentionLimiter.ts:148-161, called at `server/src/routes/auth.ts:1155`). Read-only
-budget via `getMentionBudget` (mentionLimiter.ts:54-74), consumed by
+`{type:'threshold'}` (338-350). Users without a limit (limit `-1`, the limiter is bypassed) are the
+comma-separated ids in the `MENTION_UNLIMITED_USER_IDS` environment variable,
+read on every call, plus `'gateway-system'`, which stays a constant in code
+(mentionLimiter.ts:31); no user id is hardcoded. State is one Redis counter per
+user and UTC day (`mention:budget:<userId>:<YYYY-MM-DD>`), incremented with an
+atomic `INCR` and set to expire at the next UTC midnight (`expireAt`); the
+counter is also incremented by a mention over the limit, which is rejected
+(`allowed: false`, `current` capped at 15). The limiter uses the api's shared
+Redis client, handed over by `setMentionRedis(redis)` in `server/src/index.ts`;
+it is **not** a Prisma table or a file. It fails open: when Redis rejects or no
+client was set, `consumeMention` allows the mention and logs a warning, and
+`getMentionBudget` reports an unused budget. When a user deletes their own
+account their counter for the current day is removed best effort once the
+transaction commits (`removeMentionLimitEntry`, mentionLimiter.ts:167-171,
+called at `server/src/routes/auth.ts:1155`). Read-only
+budget via `getMentionBudget` (mentionLimiter.ts:68-91), consumed by
 `server/src/routes/batch.ts:113`. The `@deprecated` alias
-`export const checkMentionLimit = consumeMention` (mentionLimiter.ts:135) is
+`export const checkMentionLimit = consumeMention` (mentionLimiter.ts:159) is
 kept for backward compatibility — a call site using the old name is not a bug
 (though as of this commit no non-test call site remains).
 

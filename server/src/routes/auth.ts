@@ -744,7 +744,7 @@ const DELETED_AGENT_DISPLAY_NAME = 'Deleted agent';
 // this id inside projects.teamMemberIds and agent_tokens.sharedWith;
 // messages.senderId and pinnedById, agent_memory_entries.updatedBy and
 // plugin_installations.updatedBy (all SetNull); this user's entry in
-// data/mention-limits.json (after the commit). The scrubs of columns without
+// Redis mention counter for today (after the commit). The scrubs of columns without
 // a foreign key (usedById, decidedBy, reviewedBy, teamMemberIds, sharedWith)
 // remove the id at deletion time only: a later or stale write that names the
 // id again is not prevented.
@@ -1147,7 +1147,7 @@ router.delete('/me', authenticate, async (req, res) => {
       ...messageAttachmentUrls,
     ];
     // Best effort, strictly after the commit: the per-user mention counter
-    // lives in a JSON file, not the database, so it cannot join the
+    // lives in Redis, not the database, so it cannot join the
     // transaction. A failure here must not fail a deletion that already
     // committed. The error text is part of the log MESSAGE (see the catch
     // block below for why metadata objects are dropped).
@@ -1155,7 +1155,7 @@ router.delete('/me', authenticate, async (req, res) => {
       await removeMentionLimitEntry(userId);
     } catch (err) {
       logger.warn(
-        `Account deleted but its mention-limits entry could not be removed: userId=${userId} error=${err instanceof Error ? err.message : String(err)}`,
+        `Account deleted but its mention counter could not be removed: userId=${userId} error=${err instanceof Error ? err.message : String(err)}`,
       );
     }
     // Same best-effort rule for the upload files of the attachments that were

@@ -77,6 +77,8 @@ services:
       PORT: 3001
       DATABASE_URL: postgresql://triologue_user:${POSTGRES_PASSWORD}@postgres:5432/triologue
       REDIS_URL: redis://redis:6379
+      # Users without a daily mention limit (comma-separated user ids); empty keeps everyone limited.
+      MENTION_UNLIMITED_USER_IDS: ${MENTION_UNLIMITED_USER_IDS:-}
     ports:
       - "127.0.0.1:4001:3001"
     networks:
