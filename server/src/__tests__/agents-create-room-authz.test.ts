@@ -289,3 +289,26 @@ describe("POST /api/agents without a room decision", () => {
     expect(writes).toEqual([]);
   });
 });
+
+describe("POST /api/agents name length", () => {
+  it.each([
+    ["one character", "a"],
+    ["two characters", "ab"],
+    ["only characters the mention key drops", "!!! ???"],
+    ["a name whose key is two characters after cleaning", "A-B"],
+    ["a number", 123],
+    ["an object", {}],
+  ])("%s: 400 and nothing written", async (_label, name) => {
+    const res = await create({ name });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/at least 3/);
+    expect(writes).toEqual([]);
+  });
+
+  it("a three-character mention key is accepted", async () => {
+    const res = await create({ name: "Bot" });
+
+    expect(res.status).toBe(201);
+  });
+});

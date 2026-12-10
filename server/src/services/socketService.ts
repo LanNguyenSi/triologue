@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { logger } from "../utils/logger";
 import { consumeMention } from "./mentionLimiter";
 import { createMentionInboxItems } from "./inboxService";
+import { mentionsHandle } from "../utils/mentions";
 import {
   getLinkedProjectStatus,
   isRoomWriteBlocked,
@@ -305,17 +306,16 @@ export function socketHandler(
                 participations: { some: { roomId: data.roomId } },
               },
             },
-            select: { mentionKey: true, createdById: true, quotaExempt: true },
+            select: { mentionKey: true, createdById: true, quotaExempt: true, agentUser: { select: { username: true } } },
           });
-
-          // Lowercase once for case-insensitive mention matching below
-          const contentLower = data.content.toLowerCase();
 
           // Only count against quota for agents that are:
           // 1. NOT owned by the sender (own agents = own cost)
           // 2. NOT quota-exempt (e.g. local LLM agents)
           const hasBillableMention = activeAgents.some((agent) =>
-            contentLower.includes(`@${agent.mentionKey.toLowerCase()}`)
+            // Same rule the agent gateway uses to dispatch the agent, so a
+            // message that triggers an agent is billed and one that does not is not.
+            (mentionsHandle(data.content, agent.mentionKey) || mentionsHandle(data.content, agent.agentUser.username))
             && agent.createdById !== socket.userId
             && !agent.quotaExempt
           );
