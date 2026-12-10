@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/auth';
 import prisma from '../lib/prisma';
 import { logger } from '../utils/logger';
 import { getMentionBudget } from '../services/mentionLimiter';
+import { applyMentionQuota } from '../services/mentionQuota';
 import { isRoomWriteBlocked, HIDDEN_ROOM_IDS, PRESENCE_EXCLUDED_ROOM_IDS } from '../utils/projectRoomPolicy';
 import { validateMessageContent } from '../utils/validation';
 import { pluginManager } from '../plugins/manager';
@@ -413,6 +414,9 @@ router.post('/messages', authenticate, async (req, res) => {
     }
 
     const results: BatchResult[] = [];
+    // Set when a message of this batch reached the daily mention warning
+    // threshold (the HTTP counterpart of the socket's mention:warning).
+    let mentionWarning: { current: number; limit: number; remaining: number } | undefined;
     const io = req.app.get('io');
 
     for (let index = 0; index < messages.length; index++) {
@@ -434,6 +438,23 @@ router.post('/messages', authenticate, async (req, res) => {
         });
         continue;
       }
+
+      // Every message with a billable agent mention costs one credit; one over
+      // the daily limit is refused on its own and the others still go out.
+      const quota = await applyMentionQuota(prisma, {
+        senderId: userId,
+        senderUserType: req.user!.userType,
+        roomId: msg.roomId,
+        content: msg.content,
+      });
+      if (!quota.allowed) {
+        results.push({
+          roomId: msg.roomId,
+          error: `Daily mention limit reached (${quota.current}/${quota.limit}). Resets at midnight UTC.`,
+        });
+        continue;
+      }
+      if (quota.warning) mentionWarning = quota.warning;
 
       const created = await prisma.message.create({
         data: {
@@ -464,7 +485,7 @@ router.post('/messages', authenticate, async (req, res) => {
       results.push({ roomId: msg.roomId, messageId: created.id, ok: true });
     }
 
-    res.json({ results });
+    res.json(mentionWarning ? { results, mentionWarning } : { results });
   } catch (error) {
     logger.error('Batch message error:', error);
     res.status(500).json({ error: 'Batch send failed' });
