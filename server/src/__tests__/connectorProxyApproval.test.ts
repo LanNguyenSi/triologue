@@ -17,7 +17,7 @@
  * Pinned contract:
  *   - authorized taskId → projectId resolved from the task and persisted,
  *     notification posted into that project's room
- *   - unauthorized taskId → 403, no approval row
+ *   - taskId of a task not assigned to the agent (room membership included) → 403, no approval row
  *   - unknown taskId → 404, no approval row
  *   - no taskId → projectId omitted (unscoped, admin-only by design)
  *
@@ -180,16 +180,18 @@ describe('connector proxy: approval creation carries the owning projectId', () =
     expect(prismaMock.message.create).not.toHaveBeenCalled();
   });
 
-  it('accepts a task the agent reaches via room membership', async () => {
+  it('rejects a room member who is not the assignee: the room alone gives no task context', async () => {
     prismaMock.task.findUnique.mockResolvedValue(
       authorizedTask({ assignedTo: 'someone-else', project: { roomId: 'room-1' } }),
     );
+    // A membership row exists, so only the missing assignment can refuse it.
     prismaMock.roomParticipant.findUnique.mockResolvedValue({ userId: AGENT_USER_ID });
 
     const res = await post({ taskId: 'task-1' });
 
-    expect(res.status).toBe(202);
-    expect(prismaMock.approvalRequest.create.mock.calls[0][0].data.projectId).toBe('proj-42');
+    expect(res.status).toBe(403);
+    expect(prismaMock.approvalRequest.create).not.toHaveBeenCalled();
+    expect(prismaMock.message.create).not.toHaveBeenCalled();
   });
 
   it('notifies the project room of the authorized task', async () => {
@@ -737,5 +739,53 @@ describe('connector proxy: an action without the approval gate runs with a body 
 
   it('runs the action with the bare input when requiresApproval is absent', async () => {
     await expectExecutesBareInput();
+  });
+
+  describe('whose connected account the action runs with', () => {
+    const CREATOR = 'human-1';
+    // One connected account per person: the token tells whose it is.
+    const tokenOf = jest.fn(async (_provider: string, _scope: string, userId: string | null) =>
+      userId ? `token-of-${userId}` : null,
+    );
+
+    beforeEach(() => {
+      (resolveToken as jest.Mock).mockImplementation(tokenOf);
+      getEnabledConnectorMock.mockReturnValue(ungatedConnector(false));
+    });
+
+    it('runs with the task creator\'s token for the agent the task is assigned to', async () => {
+      prismaMock.task.findUnique.mockResolvedValue(authorizedTask({ createdBy: CREATOR }));
+
+      const res = await post({ ...ITEM, taskId: 'task-1' });
+
+      expect(res.status).toBe(200);
+      const [, options] = fetchMock.mock.calls[0];
+      expect(options.headers.Authorization).toBe(`Bearer token-of-${CREATOR}`);
+    });
+
+    it('refuses a room member without assignment and never resolves the creator\'s token', async () => {
+      prismaMock.task.findUnique.mockResolvedValue(
+        authorizedTask({ createdBy: CREATOR, assignedTo: 'someone-else', project: { roomId: 'room-1' } }),
+      );
+      prismaMock.roomParticipant.findUnique.mockResolvedValue({ userId: AGENT_USER_ID });
+
+      const res = await post({ ...ITEM, taskId: 'task-1' });
+
+      expect(res.status).toBe(403);
+      expect(resolveToken).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses a task nobody is assigned to', async () => {
+      prismaMock.task.findUnique.mockResolvedValue(
+        authorizedTask({ createdBy: CREATOR, assignedTo: null }),
+      );
+
+      const res = await post({ ...ITEM, taskId: 'task-1' });
+
+      expect(res.status).toBe(403);
+      expect(resolveToken).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });

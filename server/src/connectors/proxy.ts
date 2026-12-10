@@ -103,20 +103,11 @@ router.post("/:connectorId/actions/:actionId", async (req, res) => {
         return res.status(404).json({ error: "Task not found" });
       }
 
-      let hasAccess = task.assignedTo === agentToken.userId;
-      if (!hasAccess && task.project?.roomId) {
-        const roomMembership = await prisma.roomParticipant.findUnique({
-          where: {
-            userId_roomId: {
-              userId: agentToken.userId,
-              roomId: task.project.roomId,
-            },
-          },
-          select: { userId: true },
-        });
-        hasAccess = Boolean(roomMembership);
-      }
-      if (!hasAccess) {
+      // Only the agent the task is assigned to may act in its context. The
+      // execution path below resolves the OAuth token of the task's creator,
+      // so a room membership alone must never reach it: it would let any
+      // agent in the room act with another person's connected account.
+      if (task.assignedTo !== agentToken.userId) {
         return res
           .status(403)
           .json({ error: "Agent has no access to this task context" });
