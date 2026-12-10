@@ -132,11 +132,11 @@ export const MAX_MESSAGE_CONTENT_LENGTH = 10000;
 // The Message row also carries aiContext (Json) and researchTag (text), and
 // the Task row carries title, description and handoffNote. The socket
 // `message:send` handler and the two task routes take their limits from the
-// constants below, so no caller text reaches their writes unbounded: the
-// socket handler measures aiContext and researchTag
-// (validateMessageContextFields), createTask and updateTask measure title,
-// description and handoffNote (validateTaskFieldLengths). Writers outside
-// these three (plugins) are out of scope here.
+// constants below and refuse an over-long value; the plugin module-runtime
+// writer cuts its task title and its run card (content, serialised
+// aiContext) to the same constants instead (truncateSurrogateSafe below).
+// Writers outside these four are out of scope here; the message-content
+// writer classes live in __tests__/message-content-writers.test.ts.
 export const MAX_AI_CONTEXT_SERIALIZED_LENGTH = 8192;
 export const MAX_RESEARCH_TAG_LENGTH = 100;
 export const MAX_TASK_TITLE_LENGTH = 300;
@@ -345,3 +345,21 @@ export const hasLoneSurrogate = (value: string): boolean =>
  */
 export const hasUnstorableCharacter = (value: string): boolean =>
   value.includes('\u0000') || hasLoneSurrogate(value);
+
+/**
+ * Cut a string to `limit` UTF-16 units without splitting a surrogate pair:
+ * a pair straddling the cut is dropped whole, so the result never holds a
+ * lone surrogate Prisma cannot serialise (it is then one character shorter
+ * than the bound). A pair that ends exactly at the cut is kept. The writers
+ * that cut caller text to the bounds above take their cut here (the plugin
+ * module-runtime title and card writer, the sales-workbench /handoff note).
+ */
+export function truncateSurrogateSafe(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let head = text.slice(0, limit);
+  const lastUnit = head.charCodeAt(head.length - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    head = head.slice(0, -1);
+  }
+  return head;
+}
