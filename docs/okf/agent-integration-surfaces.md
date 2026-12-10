@@ -307,12 +307,18 @@ repo, not re-verified here).
 Two independent layers.
 
 **1. Per-human daily mention quota** (`mentionLimiter.ts` + the shared helper
-`applyMentionQuota` in `server/src/services/mentionQuota.ts`). Every path a
-human can send a message through calls the helper before it writes the
+`applyMentionQuota` in `server/src/services/mentionQuota.ts`). The three
+paths a human sends chat text through call the helper before they write the
 message, so a path that forgets it would bill nothing: the Socket.io
 `message:send` handler (socketService.ts:311-341), `POST /api/batch/messages`
 (`server/src/routes/batch.ts:444`, once per message) and the upload caption
-(`server/src/routes/upload.ts:124`). The helper bills only a `HUMAN` sender
+(`server/src/routes/upload.ts:124`). One path with a human sender is not
+billed: the task status summary of `services/resultRouterService.ts` is
+posted with the human who changed the status as sender and can mention the
+reviewer agent; a guard in `message-content-writers.test.ts` lists it as
+`human sender, unbilled` so it stays visible. The plugin senders
+(`salesWorkbenchPlugin`, `moduleRuntimeService`) write as the gateway system
+user and fall back to the human only when that user row is missing. The helper bills only a `HUMAN` sender
 (the sender's `userType`; batch and upload pass `req.user.userType`). A message
 consumes one credit iff it contains a
 *billable* mention of an active in-room agent. A mention is `@<handle>` for

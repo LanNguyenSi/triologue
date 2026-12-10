@@ -223,6 +223,9 @@ describe('POST /api/batch/messages: daily mention quota', () => {
     expect(emit).toHaveBeenCalledTimes(2);
     // Each message with a billable mention cost one credit: two, not one per batch.
     expect(consume).toHaveBeenCalledTimes(2);
+    // The credit is charged to the sender, not to a room or another user.
+    expect(consume).toHaveBeenNthCalledWith(1, 'user-1');
+    expect(consume).toHaveBeenNthCalledWith(2, 'user-1');
     expect(res.body.mentionWarning).toBeUndefined();
   });
 
@@ -250,6 +253,71 @@ describe('POST /api/batch/messages: daily mention quota', () => {
 
     expect(res.body.results).toEqual([{ roomId: 'room-1', messageId: 'msg-room-1', ok: true }]);
     expect(consume).not.toHaveBeenCalled();
+  });
+
+  // A roster behind a findMany that honours the where clause the helper sends
+  // (active flags and the room the agent sits in), so who counts as billable
+  // is decided by the filter and not by the mock.
+  type RosterAgent = {
+    mentionKey: string;
+    createdById: string;
+    quotaExempt: boolean;
+    agentUser: { username: string };
+    isActive: boolean;
+    status: string;
+    rooms: string[];
+  };
+  const agent = (over: Partial<RosterAgent> = {}): RosterAgent => ({
+    mentionKey: 'helper',
+    createdById: 'someone-else',
+    quotaExempt: false,
+    agentUser: { username: 'helper-agent' },
+    isActive: true,
+    status: 'active',
+    rooms: ['room-1'],
+    ...over,
+  });
+  function useRoster(roster: RosterAgent[]) {
+    prismaMock.agentToken.findMany.mockImplementation(
+      async ({ where }: { where: { isActive: boolean; status: string; agentUser: { participations: { some: { roomId: string } } } } }) =>
+        roster.filter(
+          (a) =>
+            a.isActive === where.isActive &&
+            a.status === where.status &&
+            a.rooms.includes(where.agentUser.participations.some.roomId),
+        ),
+    );
+  }
+
+  it.each([
+    ['an active agent in the room', agent(), 1],
+    ['an inactive agent', agent({ isActive: false }), 0],
+    ['an agent outside the room', agent({ rooms: ['room-2'] }), 0],
+  ])('bills a mention of %s only when it is active and in the room', async (_label, rosterAgent, credits) => {
+    useRoster([rosterAgent]);
+
+    const res = await request(buildApp()).post('/api/batch/messages').send({
+      messages: [{ roomId: 'room-1', content: 'hey @helper' }],
+    });
+
+    expect(res.body.results).toEqual([{ roomId: 'room-1', messageId: 'msg-room-1', ok: true }]);
+    expect(consume).toHaveBeenCalledTimes(credits);
+  });
+
+  it('checks each message against the agents of its own room', async () => {
+    prismaMock.roomParticipant.findMany.mockResolvedValue([{ roomId: 'room-1' }, { roomId: 'room-2' }]);
+    useRoster([agent({ rooms: ['room-2'] })]);
+
+    const res = await request(buildApp()).post('/api/batch/messages').send({
+      messages: [
+        { roomId: 'room-1', content: 'hey @helper' },
+        { roomId: 'room-2', content: 'hey @helper' },
+      ],
+    });
+
+    expect(res.body.results.map((r: { ok?: boolean }) => r.ok)).toEqual([true, true]);
+    // Only the message to the room the agent sits in costs a credit.
+    expect(consume).toHaveBeenCalledTimes(1);
   });
 
   it('a message refused for another reason (not a member) costs no credit', async () => {
