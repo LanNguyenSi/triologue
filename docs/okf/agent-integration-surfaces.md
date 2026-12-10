@@ -10,6 +10,7 @@ sources:
   - server/src/services/socketService.ts
   - server/src/services/inboxService.ts
   - server/src/services/mentionLimiter.ts
+  - server/src/services/mentionQuota.ts
   - server/src/utils/mentions.ts
   - server/src/middleware/byoaAuth.ts
   - server/src/middleware/auth.ts
@@ -220,20 +221,20 @@ gets none.
 
 ## Delivery flow — mention extraction and fan-out
 
-Socket.io `message:send` handler (socketService.ts:207-468): validates room
+Socket.io `message:send` handler (socketService.ts:207-443): validates room
 participation (255-270) and linked-project write-block (272-284), refuses a
 `threadId` that is not a non-empty string without NUL or lone surrogate naming a thread of the room (286-310,
 before the mention quota is consumed and before any write; the error event reads
 `threadId must name a thread in this room`), runs the mention quota (see below,
-312-366), persists the `Message` (368-416; a thread reply increments the
+311-341), persists the `Message` (343-391; a thread reply increments the
 thread's `messageCount` and sets `lastActivity` in the same `$transaction` as
-the insert), bumps `Room.lastActivity`/`messageCount` (418-425), emits
-`message:new` to the room (428), fires the `message.created` plugin event
-(430-436), calls `createMentionInboxItems` (438-446), caches the message in
-Redis for 1h (448-461, now non-blocking via `.catch()` per PR #192 so a Redis
+the insert), bumps `Room.lastActivity`/`messageCount` (393-400), emits
+`message:new` to the room (403), fires the `message.created` plugin event
+(405-411), calls `createMentionInboxItems` (413-421), caches the message in
+Redis for 1h (423-436, now non-blocking via `.catch()` per PR #192 so a Redis
 outage no longer mis-reports a sent message as failed) — and then **stops**:
 `// AI webhook dispatch disabled — Agent Gateway handles all routing.`
-(socketService.ts:463). The server never pushes to `AgentToken.webhookUrl`;
+(socketService.ts:438). The server never pushes to `AgentToken.webhookUrl`;
 `webhookUrl`, `webhookSecret`, and `delivery` (schema.prisma:258, 267, 272)
 are vestigial for this path — they are still stored and exported via
 `gateway-config` (agents.ts:499-501) for the gateway to interpret. Actual
@@ -253,9 +254,9 @@ room (inboxService.ts:97-102). Inbox items are how the gateway-independent UI
 learns about mentions; agents themselves see messages via the gateway stream.
 
 Three producers call `createMentionInboxItems`: the Socket.io handler
-(socketService.ts:438), agent REST sends `POST /api/agents/message`
+(socketService.ts:413), agent REST sends `POST /api/agents/message`
 (agents.ts:2507), and file uploads with captions
-(`server/src/routes/upload.ts:177`).
+(`server/src/routes/upload.ts:195`).
 
 Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2286-2526)
 additionally enforce: the 10,000-character content bound, checked on the raw
@@ -305,9 +306,15 @@ repo, not re-verified here).
 
 Two independent layers.
 
-**1. Per-human daily mention quota** (`mentionLimiter.ts` + caller in
-socketService.ts). Applied only when `socket.userType === 'HUMAN'`
-(socketService.ts:313). A message consumes one credit iff it contains a
+**1. Per-human daily mention quota** (`mentionLimiter.ts` + the shared helper
+`applyMentionQuota` in `server/src/services/mentionQuota.ts`). Every path a
+human can send a message through calls the helper before it writes the
+message, so a path that forgets it would bill nothing: the Socket.io
+`message:send` handler (socketService.ts:311-341), `POST /api/batch/messages`
+(`server/src/routes/batch.ts:444`, once per message) and the upload caption
+(`server/src/routes/upload.ts:124`). The helper bills only a `HUMAN` sender
+(the sender's `userType`; batch and upload pass `req.user.userType`). A message
+consumes one credit iff it contains a
 *billable* mention of an active in-room agent. A mention is `@<handle>` for
 the agent's `mentionKey` or its `username`, read by `mentionsHandle`
 (`server/src/utils/mentions.ts`): case-insensitive, with the `@` not preceded by
@@ -315,13 +322,23 @@ the agent's `mentionKey` or its `username`, read by `mentionsHandle`
 not `@tri` and `x@abc.de` mentions nobody, while `@helper.` and `(@helper)`
 are `@helper`); the agent gateway dispatches agents with the same rule
 (`isMentioned` in its `src/loop-guard.ts`). The mention is skipped when
-the agent is the sender's own (`createdById === socket.userId`) **or** the agent has `quotaExempt: true` (socketService.ts:326-335). Note the
-`quotaExempt` check lives in this caller, not in `mentionLimiter.ts`.
+the agent is the sender's own (`createdById === senderId`) **or** the agent has `quotaExempt: true`. Note the
+`quotaExempt` check lives in the helper, not in `mentionLimiter.ts`.
+What a path does with the helper's answer differs. Socket: over the limit
+emits `mention:warning` `{type:'limit_reached'}` and refuses the message
+(nothing is stored or broadcast, the handler returns before persistence);
+at exactly 12/15 it emits `{type:'threshold'}`. Batch: a message over the
+limit gets the per-message result `{roomId, error: 'Daily mention limit
+reached (15/15). Resets at midnight UTC.'}` and is neither stored nor sent,
+the other messages of the batch still go out, and a threshold hit adds a
+top-level `mentionWarning` `{current, limit, remaining}` to the response.
+Upload: a caption over the limit answers `429` `{error, current, limit}`, the
+uploaded file is deleted and no message is created; a threshold hit adds
+`mentionWarning` to the success response. A message refused earlier (not a
+member, project closed, content bound) costs no credit.
 `consumeMention(userId)` (mentionLimiter.ts:106-153): `DAILY_LIMIT = 15`,
-`WARNING_THRESHOLD = 12` (lines 3-4), UTC-day reset, blocks with
-`mention:warning` `{type:'limit_reached'}` and refuses the message (nothing is
-stored or broadcast, the handler returns before persistence) (socketService.ts:340-350); at exactly 12/15 emits
-`{type:'threshold'}` (352-364). Users without a limit (limit `-1`, the limiter is bypassed) are the
+`WARNING_THRESHOLD = 12` (lines 3-4), UTC-day reset, returns
+`needsWarning` at exactly 12/15 and `allowed: false` past the limit. Users without a limit (limit `-1`, the limiter is bypassed) are the
 comma-separated ids in the `MENTION_UNLIMITED_USER_IDS` environment variable,
 read on every call, plus `'gateway-system'`, which stays a constant in code
 (mentionLimiter.ts:31); no user id is hardcoded. State is one Redis counter per
@@ -331,13 +348,13 @@ counter is also incremented by a mention over the limit, which is rejected
 (`allowed: false`, `current` capped at 15). The limiter uses the api's shared
 Redis client, handed over by `setMentionRedis(redis)` in `server/src/index.ts`;
 it is **not** a Prisma table or a file. It fails open: when Redis rejects or no
-client was set, `consumeMention` allows the mention and logs a warning, and
+client was set, `consumeMention` allows the mention and logs a warning (all three paths inherit this), and
 `getMentionBudget` reports an unused budget. When a user deletes their own
 account their counter for the current day is removed best effort once the
 transaction commits (`removeMentionLimitEntry`, mentionLimiter.ts:167-171,
 called at `server/src/routes/auth.ts:1155`). Read-only
 budget via `getMentionBudget` (mentionLimiter.ts:68-91), consumed by
-`server/src/routes/batch.ts:113`. The `@deprecated` alias
+`server/src/routes/batch.ts:114` (the dashboard read; the send path consumes through the helper). The `@deprecated` alias
 `export const checkMentionLimit = consumeMention` (mentionLimiter.ts:159) is
 kept for backward compatibility — a call site using the old name is not a bug
 (though as of this commit no non-test call site remains).

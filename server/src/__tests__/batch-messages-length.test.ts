@@ -10,6 +10,12 @@
  * prisma mocked, authenticate mocked (pattern of
  * batch-dashboard-online-users.test.ts). Runs without RUN_DB_TESTS.
  *
+ * The same file pins the daily mention quota of the batch path (the shared
+ * helper services/mentionQuota.ts is driven through the route): a message over
+ * the limit is refused on its own, every message with a billable mention costs
+ * a credit, only HUMAN senders are billed, and a warning-threshold hit shows
+ * as `mentionWarning` in the response.
+ *
  * Mutation-check intent:
  *   - Neutralise the contentErrors check in routes/batch.ts -> the refused
  *     content would reach the membership/insert path: the "refused before the
@@ -18,6 +24,7 @@
  *     message.create for the too-long message.
  */
 
+// Mutated by the mention-quota table (non-HUMAN sender); beforeEach resets it.
 const currentUser = {
   id: 'user-1',
   username: 'user1',
@@ -50,6 +57,7 @@ jest.mock('../plugins/manager', () => ({
 
 jest.mock('../services/mentionLimiter', () => ({
   getMentionBudget: jest.fn(),
+  consumeMention: jest.fn(),
 }));
 
 jest.mock('../utils/logger', () => ({
@@ -60,11 +68,13 @@ import express from 'express';
 import request from './helpers/loopbackRequest';
 import prisma from '../lib/prisma';
 import { batchRoutes } from '../routes/batch';
+import { consumeMention } from '../services/mentionLimiter';
 
 const prismaMock = prisma as unknown as {
   roomParticipant: { findMany: jest.Mock };
   project: { findMany: jest.Mock };
   message: { create: jest.Mock };
+  agentToken: { findMany: jest.Mock };
 };
 
 function buildApp() {
@@ -77,6 +87,9 @@ function buildApp() {
 beforeEach(() => {
   jest.clearAllMocks();
   prismaMock.project.findMany.mockResolvedValue([]);
+  prismaMock.agentToken.findMany.mockResolvedValue([]);
+  currentUser.userType = 'HUMAN';
+  (consumeMention as jest.Mock).mockResolvedValue({ allowed: true, current: 1, limit: 15, needsWarning: false });
   prismaMock.message.create.mockImplementation(
     async ({ data }: { data: { roomId: string; content: string } }) => ({
       id: `msg-${data.roomId}`,
@@ -169,5 +182,84 @@ describe('POST /api/batch/messages: per-message content bound', () => {
       { roomId: 'room-1', messageId: 'msg-room-1', ok: true },
     ]);
     expect(prismaMock.message.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('POST /api/batch/messages: daily mention quota', () => {
+  const HELPER = [{ mentionKey: 'helper', createdById: 'someone-else', quotaExempt: false, agentUser: { username: 'helper-agent' } }];
+  const consume = consumeMention as jest.Mock;
+
+  beforeEach(() => {
+    prismaMock.roomParticipant.findMany.mockResolvedValue([{ roomId: 'room-1' }]);
+    prismaMock.agentToken.findMany.mockResolvedValue(HELPER);
+  });
+
+  it('refuses the message over the limit, stores and sends nothing for it, and the others still go out', async () => {
+    consume
+      .mockResolvedValueOnce({ allowed: true, current: 14, limit: 15, needsWarning: false })
+      .mockResolvedValueOnce({ allowed: false, current: 15, limit: 15, needsWarning: false });
+    const emit = jest.fn();
+    const app = buildApp();
+    app.set('io', { to: () => ({ emit }) });
+
+    const res = await request(app).post('/api/batch/messages').send({
+      messages: [
+        { roomId: 'room-1', content: 'hey @helper one' },
+        { roomId: 'room-1', content: 'hey @helper two' },
+        { roomId: 'room-1', content: 'no mention here' },
+      ],
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.results).toEqual([
+      { roomId: 'room-1', messageId: 'msg-room-1', ok: true },
+      { roomId: 'room-1', error: 'Daily mention limit reached (15/15). Resets at midnight UTC.' },
+      { roomId: 'room-1', messageId: 'msg-room-1', ok: true },
+    ]);
+    expect(prismaMock.message.create.mock.calls.map((c: [{ data: { content: string } }]) => c[0].data.content)).toEqual([
+      'hey @helper one',
+      'no mention here',
+    ]);
+    expect(emit).toHaveBeenCalledTimes(2);
+    // Each message with a billable mention cost one credit: two, not one per batch.
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(res.body.mentionWarning).toBeUndefined();
+  });
+
+  it('answers with mentionWarning when a message reaches the warning threshold', async () => {
+    consume.mockResolvedValueOnce({ allowed: true, current: 12, limit: 15, needsWarning: true });
+
+    const res = await request(buildApp()).post('/api/batch/messages').send({
+      messages: [{ roomId: 'room-1', content: 'hey @helper' }],
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.results).toEqual([{ roomId: 'room-1', messageId: 'msg-room-1', ok: true }]);
+    expect(res.body.mentionWarning).toEqual({ current: 12, limit: 15, remaining: 3 });
+  });
+
+  it.each([
+    ['an AI agent sender', 'AI_AGENT'],
+    ['a system sender', 'SYSTEM'],
+  ])('bills nobody but humans: %s is not charged', async (_label, userType) => {
+    currentUser.userType = userType;
+
+    const res = await request(buildApp()).post('/api/batch/messages').send({
+      messages: [{ roomId: 'room-1', content: 'hey @helper' }],
+    });
+
+    expect(res.body.results).toEqual([{ roomId: 'room-1', messageId: 'msg-room-1', ok: true }]);
+    expect(consume).not.toHaveBeenCalled();
+  });
+
+  it('a message refused for another reason (not a member) costs no credit', async () => {
+    prismaMock.roomParticipant.findMany.mockResolvedValue([]);
+
+    const res = await request(buildApp()).post('/api/batch/messages').send({
+      messages: [{ roomId: 'room-1', content: 'hey @helper' }],
+    });
+
+    expect(res.body.results).toEqual([{ roomId: 'room-1', error: 'Not a member' }]);
+    expect(consume).not.toHaveBeenCalled();
   });
 });

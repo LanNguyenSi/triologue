@@ -946,6 +946,47 @@ describe('socketHandler, message:send: mention quota', () => {
     expect(consumeMention as jest.Mock).not.toHaveBeenCalled();
   });
 
+  // Which mentions are billable: the agent must not be the sender's own and
+  // must not be quota-exempt; where both exemptions point the same way the
+  // message is billed only when neither applies. Only a HUMAN sender is billed.
+  it.each([
+    ['another user\'s agent', { createdById: 'someone-else', quotaExempt: false }, 'HUMAN', true],
+    ['the sender\'s own agent', { createdById: 'user-1', quotaExempt: false }, 'HUMAN', false],
+    ['a quota-exempt agent', { createdById: 'someone-else', quotaExempt: true }, 'HUMAN', false],
+    ['the sender\'s own quota-exempt agent', { createdById: 'user-1', quotaExempt: true }, 'HUMAN', false],
+    ['another user\'s agent, AI agent sender', { createdById: 'someone-else', quotaExempt: false }, 'AI_AGENT', false],
+  ])('bills by the exemptions: %s', async (_label, agent, senderType, billed) => {
+    (prisma.agentToken.findMany as jest.Mock).mockResolvedValue([
+      { mentionKey: 'helper', agentUser: { username: 'helper-agent' }, ...agent },
+    ]);
+    const { socket } = await setupMember();
+    socket.userType = senderType;
+
+    await socket._trigger('message:send', { content: 'hey @helper', roomId: 'room-1' });
+
+    expect(consumeMention as jest.Mock).toHaveBeenCalledTimes(billed ? 1 : 0);
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a mention that reaches the warning threshold warns the sender and the message is still stored', async () => {
+    (consumeMention as jest.Mock).mockResolvedValueOnce({
+      allowed: true,
+      current: 12,
+      limit: 15,
+      needsWarning: true,
+    });
+    agentInRoom('helper');
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content: 'hey @helper', roomId: 'room-1' });
+
+    expect(socket.emit).toHaveBeenCalledWith(
+      'mention:warning',
+      expect.objectContaining({ type: 'threshold', current: 12, limit: 15, remaining: 3 }),
+    );
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
   it('a spent budget refuses the message: nothing stored, nothing broadcast, the sender is warned', async () => {
     (consumeMention as jest.Mock).mockResolvedValueOnce({
       allowed: false,

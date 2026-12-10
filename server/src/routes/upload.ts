@@ -10,6 +10,7 @@ import { UPLOAD_DIR } from "../lib/uploadDir";
 import { logger } from "../utils/logger";
 import { stripControlChars } from "../utils/sanitizeFilename";
 import { createMentionInboxItems } from "../services/inboxService";
+import { applyMentionQuota } from "../services/mentionQuota";
 import {
   getLinkedProjectStatus,
   isRoomWriteBlocked,
@@ -118,6 +119,23 @@ router.post("/", authenticate, (req: Request, res: Response) => {
         });
       }
 
+      // A caption with a billable agent mention costs one credit, as a chat
+      // message does; a spent daily limit refuses the upload.
+      const quota = await applyMentionQuota(prisma, {
+        senderId: req.user!.id,
+        senderUserType: req.user!.userType,
+        roomId,
+        content: req.body.caption || "",
+      });
+      if (!quota.allowed) {
+        fs.unlinkSync(file.path);
+        return res.status(429).json({
+          error: `Daily mention limit reached (${quota.current}/${quota.limit}). Resets at midnight UTC.`,
+          current: quota.current,
+          limit: quota.limit,
+        });
+      }
+
       const isImage = isImageUploadMimeType(file.mimetype);
       const attachmentType = isImage ? "IMAGE" : "DOCUMENT";
       const messageType = isImage ? "IMAGE" : "FILE";
@@ -189,6 +207,7 @@ router.post("/", authenticate, (req: Request, res: Response) => {
       res.json({
         message,
         attachment: message.attachments[0],
+        ...(quota.warning ? { mentionWarning: quota.warning } : {}),
       });
     } catch (error) {
       logger.error("Upload failed:", error);
