@@ -86,8 +86,6 @@ jest.mock('../services/mentionLimiter', () => ({
 }));
 
 jest.mock('../services/inboxService', () => ({
-  // The real handle extraction: the quota check must read mentions the way the inbox does.
-  extractMentionHandles: jest.requireActual('../services/inboxService').extractMentionHandles,
   createMentionInboxItems: jest.fn().mockResolvedValue(undefined),
 }));
 
@@ -108,7 +106,6 @@ import prisma from '../lib/prisma';
 import { socketHandler } from '../services/socketService';
 import { disconnectUserSockets } from '../lib/sessionToken';
 import { consumeMention } from '../services/mentionLimiter';
-import { createMentionInboxItems } from '../services/inboxService';
 import { logger } from '../utils/logger';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -799,7 +796,7 @@ describe('socketHandler, message:send: thread replies', () => {
     // Mutation target: move the thread check after the mention-quota block.
     (prisma.thread.findUnique as jest.Mock).mockResolvedValue(null);
     (prisma.agentToken.findMany as jest.Mock).mockResolvedValue([
-      { mentionKey: 'helper', createdById: 'someone-else', quotaExempt: false },
+      { mentionKey: 'helper', createdById: 'someone-else', quotaExempt: false, agentUser: { username: 'helper-agent' } },
     ]);
     const { socket } = await setupMember();
 
@@ -821,7 +818,7 @@ describe('socketHandler, message:send: thread replies', () => {
     (prisma.thread.findUnique as jest.Mock).mockResolvedValue({ id: 'thread-1', roomId: 'room-1' });
     (prisma.thread.update as jest.Mock).mockResolvedValue({});
     (prisma.agentToken.findMany as jest.Mock).mockResolvedValue([
-      { mentionKey: 'helper', createdById: 'someone-else', quotaExempt: false },
+      { mentionKey: 'helper', createdById: 'someone-else', quotaExempt: false, agentUser: { username: 'helper-agent' } },
     ]);
     const { socket } = await setupMember();
 
@@ -867,60 +864,94 @@ describe('socketHandler, message:send: thread replies', () => {
   });
 });
 
-// ── message:send, characters Postgres cannot store ─────────────────────────
+// ── message:send, mention quota ────────────────────────────────────────────
 
-// Postgres refuses a NUL in text and Prisma cannot serialise a lone surrogate,
-// so a send whose content carries either is refused on the error channel with
-// the reason, before any query, instead of reaching the insert and ending in
-// the catch's generic "Failed to send message".
+// The budget bills a sender iff the message mentions an active room agent by
+// the shared mention rule (mentionsHandle), the same one the agent gateway
+// uses to dispatch the agent. The table below is byte-identical to the one in
+// the gateway's loop-guard test.
+const MENTION_RULE_ROWS: [string, string, string, boolean][] = [
+  ['bare handle', '@helper', 'helper', true],
+  ['upper case', '@HELPER', 'helper', true],
+  ['trailing dot', 'ask @helper.', 'helper', true],
+  ['trailing comma', '@helper, please', 'helper', true],
+  ['in parentheses', '(@helper)', 'helper', true],
+  ['comma before the at sign', 'hi,@helper', 'helper', true],
+  ['hyphen after the handle', '@helper-x', 'helper', true],
+  ['exclamation after the handle', '@helper!', 'helper', true],
+  ['dot after a short handle', '@trio.', 'trio', true],
+  ['hyphen after a short handle', '@trio-x', 'trio', true],
+  ['longer handle with the same start', '@helpers', 'helper', false],
+  ['longer word starting with the handle', '@trilogue', 'tri', false],
+  ['e-mail address ending in a dot part', 'x@helper.de', 'helper', false],
+  ['e-mail address', 'email@helper', 'helper', false],
+  ['no at sign', 'helper', 'helper', false],
+  ['a dot in the handle is literal', '@helperzx', 'helper.x', false],
+  ['empty content', '', 'helper', false],
+];
+
 describe('socketHandler, message:send: mention quota', () => {
   async function setupMember() {
     (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({
       userId: 'user-1',
       roomId: 'room-1',
     });
-    const { io, getConnectionHandler } = buildMockIo();
+    const { io, getConnectionHandler, toEmit } = buildMockIo();
     socketHandler(io as never, prisma as never, mockRedis);
     const socket = buildMockSocket({ token: makeValidJwt('user-1'), userId: 'user-1' });
     socket.userId = 'user-1';
     socket.username = 'testuser';
     socket.userType = 'HUMAN';
     await getConnectionHandler()(socket);
-    return { socket };
+    return { socket, toEmit };
   }
 
-  function agentsInRoom(...keys: string[]) {
-    (prisma.agentToken.findMany as jest.Mock).mockResolvedValue(
-      keys.map((mentionKey) => ({ mentionKey, createdById: 'someone-else', quotaExempt: false })),
-    );
+  function agentInRoom(mentionKey: string, username = `${mentionKey}-agent`) {
+    (prisma.agentToken.findMany as jest.Mock).mockResolvedValue([
+      { mentionKey, createdById: 'someone-else', quotaExempt: false, agentUser: { username } },
+    ]);
   }
 
-  it.each([
-    ['a longer handle that merely starts with the key', 'tri', 'ask @trilogue about it', 0],
-    ['an e-mail address containing @ and the key letter', 'a', 'mail x@abc.de now', 0],
-    ['a handle that only contains the key', 'bot', 'hi @robot', 0],
-    ['the exact handle', 'trio', 'ask @trio about it', 1],
-    ['the exact handle in other case', 'trio', 'ask @TRIO about it', 1],
-    ['the exact handle with trailing punctuation', 'trio', '@trio, please', 1],
-  ])('%s', async (_label, key, content, expected) => {
-    agentsInRoom(key);
+  // Empty content is refused by the message bound before the quota is read, so
+  // that row of the shared table cannot be driven through this entry.
+  const DRIVABLE_ROWS = MENTION_RULE_ROWS.filter(([, content]) => content !== '');
+
+  it.each(DRIVABLE_ROWS)('bills by the mention rule, mention key: %s', async (_label, content, key, billed) => {
+    agentInRoom(key);
     const { socket } = await setupMember();
 
     await socket._trigger('message:send', { content, roomId: 'room-1' });
 
-    expect(consumeMention as jest.Mock).toHaveBeenCalledTimes(expected);
-    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    expect(consumeMention as jest.Mock).toHaveBeenCalledTimes(billed ? 1 : 0);
   });
 
-  it('a spent budget still stores the message, warns the sender and skips the mention handling', async () => {
+  it.each(DRIVABLE_ROWS)('bills by the mention rule, username: %s', async (_label, content, handle, billed) => {
+    agentInRoom('unrelatedkey', handle);
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content, roomId: 'room-1' });
+
+    expect(consumeMention as jest.Mock).toHaveBeenCalledTimes(billed ? 1 : 0);
+  });
+
+  it('an agent with an empty username is not mentioned by a bare at sign', async () => {
+    agentInRoom('unrelatedkey', '');
+    const { socket } = await setupMember();
+
+    await socket._trigger('message:send', { content: 'meet @ noon', roomId: 'room-1' });
+
+    expect(consumeMention as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('a spent budget refuses the message: nothing stored, nothing broadcast, the sender is warned', async () => {
     (consumeMention as jest.Mock).mockResolvedValueOnce({
       allowed: false,
       current: 15,
       limit: 15,
       needsWarning: false,
     });
-    agentsInRoom('helper');
-    const { socket } = await setupMember();
+    agentInRoom('helper');
+    const { socket, toEmit } = await setupMember();
 
     await socket._trigger('message:send', { content: 'hey @helper', roomId: 'room-1' });
 
@@ -928,20 +959,27 @@ describe('socketHandler, message:send: mention quota', () => {
       'mention:warning',
       expect.objectContaining({ type: 'limit_reached' }),
     );
-    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
-    expect(createMentionInboxItems as jest.Mock).not.toHaveBeenCalled();
+    expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
+    expect(toEmit).not.toHaveBeenCalledWith('message:new', expect.anything());
   });
 
-  it('a message within budget still gets its mention handling (control)', async () => {
-    agentsInRoom('helper');
-    const { socket } = await setupMember();
+  it('a message within budget is stored and broadcast (control)', async () => {
+    agentInRoom('helper');
+    const { socket, toEmit } = await setupMember();
 
     await socket._trigger('message:send', { content: 'hey @helper', roomId: 'room-1' });
 
-    expect(createMentionInboxItems as jest.Mock).toHaveBeenCalledTimes(1);
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    expect(toEmit).toHaveBeenCalledWith('message:new', expect.anything());
   });
 });
 
+// ── message:send, characters Postgres cannot store ─────────────────────────
+
+// Postgres refuses a NUL in text and Prisma cannot serialise a lone surrogate,
+// so a send whose content carries either is refused on the error channel with
+// the reason, before any query, instead of reaching the insert and ending in
+// the catch's generic "Failed to send message".
 describe('socketHandler, message:send: content Postgres cannot store', () => {
   async function setupMember() {
     (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({

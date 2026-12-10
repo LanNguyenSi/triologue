@@ -10,6 +10,7 @@ sources:
   - server/src/services/socketService.ts
   - server/src/services/inboxService.ts
   - server/src/services/mentionLimiter.ts
+  - server/src/utils/mentions.ts
   - server/src/middleware/byoaAuth.ts
   - server/src/middleware/auth.ts
   - server/src/connectors/proxy.ts
@@ -70,7 +71,9 @@ may create an agent; naming an extra `roomId` additionally needs the creator to
 be an OWNER or ADMIN of that room (or a system admin). Flow:
 
 1. `mentionKey = toMentionKey(name)` — lowercase, strip everything outside
-   `[a-z0-9_]` (agents.ts:103-105). Agent `User.username` is
+   `[a-z0-9_]` (agents.ts:103-105); a name whose key is shorter than three
+   characters, or that is not a string, is refused with a 400 (agents.ts:552).
+   Agent `User.username` is
    `agent_<mentionKey>_<4-byte-hex>` (agents.ts:563-564), so agent usernames
    never collide.
 2. mentionKey uniqueness is checked **only against `AgentToken.mentionKey`**
@@ -305,13 +308,19 @@ Two independent layers.
 **1. Per-human daily mention quota** (`mentionLimiter.ts` + caller in
 socketService.ts). Applied only when `socket.userType === 'HUMAN'`
 (socketService.ts:298). A message consumes one credit iff it contains a
-*billable* mention of an active in-room agent — the mention is skipped when
+*billable* mention of an active in-room agent. A mention is `@<handle>` for
+the agent's `mentionKey` or its `username`, read by `mentionsHandle`
+(`server/src/utils/mentions.ts`): case-insensitive, with the `@` not preceded by
+`[A-Za-z0-9_.-]` and the handle not followed by `[A-Za-z0-9_]` (so `@trilogue` is
+not `@tri` and `x@abc.de` mentions nobody, while `@helper.` and `(@helper)`
+are `@helper`); the agent gateway dispatches agents with the same rule
+(`isMentioned` in its `src/loop-guard.ts`). The mention is skipped when
 the agent is the sender's own (`createdById === socket.userId`) **or** the agent has `quotaExempt: true` (socketService.ts:314-321). Note the
 `quotaExempt` check lives in this caller, not in `mentionLimiter.ts`.
 `consumeMention(userId)` (mentionLimiter.ts:80-129): `DAILY_LIMIT = 15`,
 `WARNING_THRESHOLD = 12` (lines 6-7), UTC-day reset, blocks with
-`mention:warning` `{type:'limit_reached'}` and drops the message before
-persistence (socketService.ts:326-336); at exactly 12/15 emits
+`mention:warning` `{type:'limit_reached'}` and refuses the message (nothing is
+stored or broadcast, the handler returns before persistence) (socketService.ts:326-336); at exactly 12/15 emits
 `{type:'threshold'}` (338-350). The hardcoded `TRUSTED_IDS` literal
 (mentionLimiter.ts:19-24: Lan, Ice, Lava user cuids + `'gateway-system'`)
 bypasses the limiter entirely (limit `-1`). State is a flat JSON file

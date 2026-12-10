@@ -296,6 +296,8 @@ describe("POST /api/agents name length", () => {
     ["two characters", "ab"],
     ["only characters the mention key drops", "!!! ???"],
     ["a name whose key is two characters after cleaning", "A-B"],
+    ["a number", 123],
+    ["an object", {}],
   ])("%s: 400 and nothing written", async (_label, name) => {
     const res = await create({ name });
 
