@@ -362,6 +362,8 @@ for cmd in status diff; do
   sed "s/timeout -k [0-9]* [0-9]* npx prisma migrate $cmd/npx prisma migrate $cmd/" "$ROOT/scripts/schema-drift-report.sh" > "$WORKDIR/mut/no-limit-$cmd.sh"
   expect_fail "prisma migrate $cmd without a timeout" "runs prisma migrate $cmd without a timeout" "$CONFIG" "$ROOT/docker-compose.yml" "$ROOT/scripts/wait-healthy.sh" "$WORKDIR/mut/no-limit-$cmd.sh"
 done
+sed 's/timeout -k 5 30/timeout -k 120 30/' "$ROOT/scripts/schema-drift-report.sh" > "$WORKDIR/mut/grace-120.sh"
+expect_fail "a kill grace that takes the step past its timeout" "90s + 215s for prisma calls exceeds the relay step timeout 300s" "$CONFIG" "$ROOT/docker-compose.yml" "$ROOT/scripts/wait-healthy.sh" "$WORKDIR/mut/grace-120.sh"
 sed 's/DRIFT_WAIT_TRIES:-30/DRIFT_WAIT_TRIES:-40/' "$ROOT/scripts/schema-drift-report.sh" > "$WORKDIR/mut/drift-40.sh"
 cp "$CONFIG" "$WORKDIR/mut/step-100.yml"
 printf 'step_timeout_seconds: 100\n' >> "$WORKDIR/mut/step-100.yml"

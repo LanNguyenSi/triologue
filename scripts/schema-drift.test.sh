@@ -220,6 +220,7 @@ case "$*" in
       running) echo "Following migration have failed:" ;;
       pending) echo "Following migrations have not yet been applied:" ;;
       hanging) exit 124 ;; # what `timeout` returns for a call it ended
+      killed) exit 137 ;;  # ... and for one that ignored the first signal
       unreachable) echo "Error: P1001: Can't reach database server at \`db:5432\`" ;;
     esac
     exit 1
@@ -341,16 +342,16 @@ run_report_inner() { # <status file> <ok-at> [status kind] [clock tick]; sets rc
 }
 
 # (j6) status calls that hang until their limit: no verdict, so no diff either.
-{
-  f="$WORKDIR/j6/status"
-  mkdir -p "$WORKDIR/j6"
-  run_report_inner "$f" 999 hanging
-  if [ "$rc" -eq 0 ] && grep -q "check could not run (exit 124)" "$f" && [ ! -e "$f.diff" ]; then
-    pass "(j6) hanging status calls: ERROR with exit 124, diff skipped"
+for row in hanging:124 killed:137; do
+  f="$WORKDIR/j6-${row%:*}/status"
+  mkdir -p "$(dirname "$f")"
+  run_report_inner "$f" 999 "${row%:*}"
+  if [ "$rc" -eq 0 ] && grep -q "check could not run (exit ${row#*:})" "$f" && [ ! -e "$f.diff" ]; then
+    pass "(j6) ${row%:*} status calls: ERROR with exit ${row#*:}, diff skipped"
   else
-    fail "(j6) hanging status calls: rc=$rc out=$out file=$(cat "$f" 2>/dev/null)"
+    fail "(j6) ${row%:*} status calls: rc=$rc out=$out file=$(cat "$f" 2>/dev/null)"
   fi
-}
+done
 
 # --- (k) exit 3 without the wait-exhausted marker is a plain ERROR ---
 {
