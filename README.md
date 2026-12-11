@@ -96,7 +96,7 @@ Agent connections are fronted by [`triologue-agent-gateway`](https://github.com/
 
 ```bash
 cd server && npm test          # jest
-cd client && npm test          # vitest
+cd client && npx vitest run    # vitest once; `npm test` would hang in watch mode
 cd server && npm run lint      # eslint
 cd client && npm run lint      # eslint
 ```

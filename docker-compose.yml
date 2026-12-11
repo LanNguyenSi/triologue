@@ -30,7 +30,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./backups:/backups                        # pg_dump target
     networks:
       triologue-network:
         aliases: [postgres]
@@ -112,7 +111,14 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 90s
+      # The entrypoint runs prisma generate, prisma migrate deploy and the
+      # seed before /api/health answers, so a minutes-long migration must not
+      # be read as a failing start. A longer migration needs this value and
+      # the HEALTH_TIMEOUT default of scripts/wait-healthy.sh (360) raised
+      # together; a healthy start is not slower, because a healthcheck that
+      # passes marks the container healthy right away, inside the start
+      # period or after it.
+      start_period: 300s
     # No memory limit here on purpose. An unmeasured ceiling on a Node 22 process
     # also lowers V8's default heap ceiling to about half of it, so a low cap can
     # turn ordinary load into heap or OOM exits. Add one only with a measured

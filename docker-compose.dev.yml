@@ -21,7 +21,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./backups:/backups
     networks:
       triologue-dev-network:
         aliases: [postgres]
@@ -100,7 +99,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 90s
+      # Same 300s start period and the same pairing with the
+      # HEALTH_TIMEOUT default of scripts/wait-healthy.sh (360) as the api
+      # healthcheck in docker-compose.yml; a healthy start is not slower.
+      start_period: 300s
     # No memory limit here on purpose; the reason is recorded with the api
     # service of docker-compose.yml (an unmeasured ceiling on a Node 22 process
     # also lowers V8's default heap ceiling).

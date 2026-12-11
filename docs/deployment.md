@@ -37,7 +37,7 @@ example after changing a setting the running containers read at start only.
 `scripts/wait-healthy.sh` for the `triologue-api`, `triologue-frontend`,
 `triologue-postgres` and `triologue-redis` containers, polling every
 `HEALTH_INTERVAL` seconds
-(default 5) for at most `HEALTH_TIMEOUT` seconds (default 120; override either
+(default 5) for at most `HEALTH_TIMEOUT` seconds (default 360; override either
 on the command line, for example `make status HEALTH_TIMEOUT=60`), and exits
 non-zero in any of these cases:
 
@@ -66,6 +66,21 @@ non-zero in any of these cases:
 - `HEALTH_TIMEOUT` or `HEALTH_INTERVAL` set to anything but a positive whole
   number of at most 6 digits without a leading zero exits 2 with the usage
   message.
+
+The api healthcheck carries a 300s `start_period` in every place that declares
+it (`docker-compose.yml`, `docker-compose.dev.yml` and the image's
+`HEALTHCHECK --start-period` in `server/Dockerfile`, kept equal by
+`scripts/compose-lifecycle.test.sh`), because the entrypoint runs
+`prisma generate`, `prisma migrate deploy` and the seed before `/api/health`
+answers. `HEALTH_TIMEOUT` defaults to 360s so the wait outlasts that window.
+A migration longer than either value needs both raised together: the start
+period, so Docker does not mark the api `unhealthy` mid-migration (which
+makes `wait-healthy.sh` fail at once), and the timeout, so the wait itself
+does not give up first; `compose-lifecycle.test.sh` fails when the
+`HEALTH_TIMEOUT` default drops below the api start period. A healthy start is
+not slower: a healthcheck that passes marks the container `healthy` right
+away, inside the start period or after it, and the script's own polling does
+not depend on the start period.
 
 After the wait passes, `status` also runs `curl -sf http://localhost:4001/api/health`
 and prints an informational line when the API answers on the host port. That

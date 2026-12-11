@@ -6,7 +6,11 @@
 #     handler (DEFAULT_CLOSE_TIMEOUT_MS, parsed from server/src/lib/shutdown.ts);
 #   - the api healthcheck start_period in each compose file equals the image's
 #     HEALTHCHECK --start-period (server/Dockerfile), so the compose override
-#     does not silently shorten the start window the image asks for;
+#     does not silently shorten the start window the image asks for; and the
+#     HEALTH_TIMEOUT default of scripts/wait-healthy.sh is at least that start
+#     period, so the wait does not give up on a container that is legitimately
+#     still inside its start window (a long migration needs both raised
+#     together);
 #   - server/entrypoint.sh's last line is `exec node dist/index.js`, so node
 #     (not npm) is the long-running process that receives the signal;
 #   - docker-compose.yml api sets TRUST_PROXY_HOPS with the default 2 (Traefik
@@ -32,6 +36,7 @@ DOCKERFILE="$ROOT/server/Dockerfile"
 ENTRYPOINT_FILE="$ROOT/server/entrypoint.sh"
 MAKEFILE="$ROOT/Makefile"
 SHUTDOWN_FILE="$ROOT/server/src/lib/shutdown.ts"
+WAIT_HEALTHY_FILE="$ROOT/scripts/wait-healthy.sh"
 
 if [ -n "${COMPOSE_LIFECYCLE_TMPDIR:-}" ]; then
   WORKDIR="$(mktemp -d "${COMPOSE_LIFECYCLE_TMPDIR%/}/cl.XXXXXXXX")"
@@ -140,6 +145,27 @@ check_start_period() {
   fi
 }
 
+# The compose healthcheck replaces the image HEALTHCHECK entirely, so the api
+# start window is the compose start_period, and wait-healthy.sh can only wait
+# for a container that is still inside it: a default HEALTH_TIMEOUT shorter
+# than that start_period would fail a deploy over a migration that is still
+# running, exactly what the 300s/360s pair is for. The rule is >=; a longer
+# wait is allowed. Arguments: compose file, scripts/wait-healthy.sh.
+check_health_timeout() {
+  local compose="$1" script="$2" compose_s timeout_s
+  compose_s="$(api_block "$compose" | sed -n 's/^      start_period: \([0-9]*\)s[[:space:]]*$/\1/p')"
+  # shellcheck disable=SC2016  # the sed pattern must match the literal expansion
+  timeout_s="$(sed -n 's/^HEALTH_TIMEOUT="\${HEALTH_TIMEOUT:-\([0-9]*\)}"$/\1/p' "$script")"
+  if [ -z "$compose_s" ] || [ -z "$timeout_s" ]; then
+    echo "could not parse api start_period (\"$compose_s\") or the HEALTH_TIMEOUT default of wait-healthy.sh (\"$timeout_s\")"
+    return 1
+  fi
+  if [ "$timeout_s" -lt "$compose_s" ]; then
+    echo "HEALTH_TIMEOUT default ${timeout_s}s is shorter than the api start_period ${compose_s}s"
+    return 1
+  fi
+}
+
 # Runs a check against the real file and reports one PASS or one FAIL.
 guard() {
   local label="$1" out
@@ -154,10 +180,12 @@ guard() {
 guard "compose: api lifecycle keys" check_compose "$COMPOSE_FILE"
 guard "compose: stop_grace_period is longer than the close timeout" check_grace_vs_timeout "$COMPOSE_FILE" "$SHUTDOWN_FILE"
 guard "compose: api start_period matches the image HEALTHCHECK" check_start_period "$COMPOSE_FILE" "$DOCKERFILE"
+guard "compose: HEALTH_TIMEOUT default covers the api start_period" check_health_timeout "$COMPOSE_FILE" "$WAIT_HEALTHY_FILE"
 guard "compose: api trusts two proxy hops by default" check_trust_proxy "$COMPOSE_FILE"
 guard "compose.dev: api lifecycle keys" check_compose "$DEV_COMPOSE_FILE"
 guard "compose.dev: stop_grace_period is longer than the close timeout" check_grace_vs_timeout "$DEV_COMPOSE_FILE" "$SHUTDOWN_FILE"
 guard "compose.dev: api start_period matches the image HEALTHCHECK" check_start_period "$DEV_COMPOSE_FILE" "$DOCKERFILE"
+guard "compose.dev: HEALTH_TIMEOUT default covers the api start_period" check_health_timeout "$DEV_COMPOSE_FILE" "$WAIT_HEALTHY_FILE"
 guard "entrypoint: exec node dist/index.js" check_entrypoint "$ENTRYPOINT_FILE"
 guard "makefile: status waits for all four containers" check_makefile "$MAKEFILE"
 
@@ -252,26 +280,60 @@ else
   pass "control: grace check fails a dev 10s stop_grace_period"
 fi
 
-# start period controls: the compose value must equal the image value.
-sed 's/^      start_period: 90s$/      start_period: 60s/' "$COMPOSE_FILE" > "$mut/compose-start-period-60.yml"
-if out="$(check_start_period "$mut/compose-start-period-60.yml" "$DOCKERFILE" 2>&1)"; then
-  fail "control: start period check passed a prod compose start_period of 60s"
+# start period controls: the compose value must equal the image value, and the
+# HEALTH_TIMEOUT default of wait-healthy.sh must cover it. The baseline of
+# every control below is parsed from the file it mutates, never hard-coded: a
+# literal that no longer matches the file mutates nothing, and the control
+# would then run empty and pass on the untouched copy. An empty parse fails
+# the control loudly instead.
+compose_sp="$(api_block "$COMPOSE_FILE" | sed -n 's/^      start_period: \([0-9]*\)s[[:space:]]*$/\1/p')"
+dev_sp="$(api_block "$DEV_COMPOSE_FILE" | sed -n 's/^      start_period: \([0-9]*\)s[[:space:]]*$/\1/p')"
+image_sp="$(sed -n 's/.*--start-period=\([0-9]*\)s.*/\1/p' "$DOCKERFILE")"
+# shellcheck disable=SC2016  # the sed pattern must match the literal expansion
+timeout_default="$(sed -n 's/^HEALTH_TIMEOUT="\${HEALTH_TIMEOUT:-\([0-9]*\)}"$/\1/p' "$WAIT_HEALTHY_FILE")"
+
+if [ -z "$compose_sp" ]; then
+  fail "control: could not parse the prod compose api start_period"
 else
-  pass "control: start period check fails a prod compose start_period of 60s"
+  sed "s/^      start_period: ${compose_sp}s\$/      start_period: $((compose_sp + 30))s/" "$COMPOSE_FILE" > "$mut/compose-start-period-shifted.yml"
+  if out="$(check_start_period "$mut/compose-start-period-shifted.yml" "$DOCKERFILE" 2>&1)"; then
+    fail "control: start period check passed a prod compose start_period shifted from ${compose_sp}s"
+  else
+    pass "control: start period check fails a prod compose start_period shifted from ${compose_sp}s"
+  fi
 fi
 
-sed 's/^      start_period: 90s$/      start_period: 60s/' "$DEV_COMPOSE_FILE" > "$mut/compose-dev-start-period-60.yml"
-if out="$(check_start_period "$mut/compose-dev-start-period-60.yml" "$DOCKERFILE" 2>&1)"; then
-  fail "control: start period check passed a dev compose start_period of 60s"
+if [ -z "$dev_sp" ]; then
+  fail "control: could not parse the dev compose api start_period"
 else
-  pass "control: start period check fails a dev compose start_period of 60s"
+  sed "s/^      start_period: ${dev_sp}s\$/      start_period: $((dev_sp + 30))s/" "$DEV_COMPOSE_FILE" > "$mut/compose-dev-start-period-shifted.yml"
+  if out="$(check_start_period "$mut/compose-dev-start-period-shifted.yml" "$DOCKERFILE" 2>&1)"; then
+    fail "control: start period check passed a dev compose start_period shifted from ${dev_sp}s"
+  else
+    pass "control: start period check fails a dev compose start_period shifted from ${dev_sp}s"
+  fi
 fi
 
-sed 's/--start-period=90s/--start-period=60s/' "$DOCKERFILE" > "$mut/Dockerfile-start-period-60"
-if out="$(check_start_period "$COMPOSE_FILE" "$mut/Dockerfile-start-period-60" 2>&1)"; then
-  fail "control: start period check passed an image --start-period of 60s against a 90s compose"
+if [ -z "$image_sp" ]; then
+  fail "control: could not parse the image --start-period"
 else
-  pass "control: start period check fails an image --start-period of 60s against a 90s compose"
+  sed "s/--start-period=${image_sp}s/--start-period=$((image_sp + 30))s/" "$DOCKERFILE" > "$mut/Dockerfile-start-period-shifted"
+  if out="$(check_start_period "$COMPOSE_FILE" "$mut/Dockerfile-start-period-shifted" 2>&1)"; then
+    fail "control: start period check passed an image --start-period shifted from ${image_sp}s against a ${compose_sp}s compose"
+  else
+    pass "control: start period check fails an image --start-period shifted from ${image_sp}s against a ${compose_sp}s compose"
+  fi
+fi
+
+if [ -z "$timeout_default" ] || [ -z "$compose_sp" ]; then
+  fail "control: could not parse the HEALTH_TIMEOUT default or the prod compose api start_period"
+else
+  sed "s/^HEALTH_TIMEOUT=\"\${HEALTH_TIMEOUT:-${timeout_default}}\"\$/HEALTH_TIMEOUT=\"\${HEALTH_TIMEOUT:-$((compose_sp - 1))}\"/" "$WAIT_HEALTHY_FILE" > "$mut/wait-healthy-short-timeout.sh"
+  if out="$(check_health_timeout "$COMPOSE_FILE" "$mut/wait-healthy-short-timeout.sh" 2>&1)"; then
+    fail "control: health timeout check passed a HEALTH_TIMEOUT default of $((compose_sp - 1))s against a ${compose_sp}s start_period"
+  else
+    pass "control: health timeout check fails a HEALTH_TIMEOUT default of $((compose_sp - 1))s against a ${compose_sp}s start_period"
+  fi
 fi
 
 echo ""

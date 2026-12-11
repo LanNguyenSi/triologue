@@ -52,8 +52,12 @@ USER node
 # Expose port
 EXPOSE 3001
 
-# Health check (with longer start period for migrations)
-HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+# Health check. The 300s start period covers the prisma generate, migrate
+# deploy and seed that entrypoint.sh runs before /api/health answers; a longer
+# migration needs this value and the HEALTH_TIMEOUT default of
+# scripts/wait-healthy.sh (360) raised together. A healthy start is not
+# slower: a passing check marks the container healthy right away.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=3 \
   CMD curl -f http://localhost:3001/api/health || exit 1
 
 # Start server with migrations
