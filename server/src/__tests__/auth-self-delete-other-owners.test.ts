@@ -18,6 +18,9 @@
  * routes/auth.ts and is killed by the named test):
  *  - dropping the assignedTo reassignment, or its audit-row insert, or the
  *    `ownerId <> userId` project filter: the reassignment tests below;
+ *  - dropping the agent-owner branch of the assignee choice (an agent owner
+ *    gets the creator, a human owner or a missing/own/owner creator gets the
+ *    owner): the owner-type table below;
  *  - dropping the own memory-entry deleteMany, or its GLOBAL-scope
  *    exclusion: the memory entry test;
  *  - skipping the still-referenced check (a file shared with a project, a
@@ -71,6 +74,7 @@ interface Ctx {
   pc: { id: string };
   roomIds: string[];
   projectIds: string[];
+  extraUserIds: string[];
   files: string[];
   dirs: string[];
 }
@@ -134,6 +138,7 @@ async function setup(): Promise<Ctx> {
     pc: { id: '' },
     roomIds: [],
     projectIds: [],
+    extraUserIds: [],
     files: [],
     dirs: [],
   };
@@ -144,7 +149,7 @@ async function setup(): Promise<Ctx> {
 }
 
 async function teardown(c: Ctx) {
-  const userIds = [c.a.id, c.b.id, c.c.id];
+  const userIds = [c.a.id, c.b.id, c.c.id, ...c.extraUserIds];
   const steps: Array<[string, () => Promise<unknown>]> = [
     ['audit rows', () => prisma.agentAuditLog.deleteMany({ where: { projectId: { in: c.projectIds } } })],
     ['memory entries', () => prisma.agentMemoryEntry.deleteMany({ where: { createdBy: { in: userIds } } })],
@@ -516,6 +521,51 @@ describeOrSkip('DELETE /api/auth/me and other owners projects', () => {
     expect(rows.filter((r) => r.resourceId === controlB.id || r.resourceId === controlC.id)).toHaveLength(0);
     expect(JSON.stringify(rows)).not.toContain(ctx.a.id);
   });
+
+  // Who becomes the assignee of a task A leaves behind in another owner's
+  // project. `creator` names who created the task: a third party (C), the
+  // owner (B), A itself, or nobody.
+  const assigneeRules: Array<{
+    ownerType: 'HUMAN' | 'AI_AGENT';
+    creator: 'third' | 'owner' | 'deleted' | 'none';
+    expected: 'owner' | 'third';
+    createdByAfter: 'third' | 'owner' | 'none';
+  }> = [
+    { ownerType: 'HUMAN', creator: 'third', expected: 'owner', createdByAfter: 'third' },
+    { ownerType: 'HUMAN', creator: 'deleted', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_AGENT', creator: 'third', expected: 'third', createdByAfter: 'third' },
+    { ownerType: 'AI_AGENT', creator: 'owner', expected: 'owner', createdByAfter: 'owner' },
+    { ownerType: 'AI_AGENT', creator: 'deleted', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_AGENT', creator: 'none', expected: 'owner', createdByAfter: 'none' },
+  ];
+
+  it.each(assigneeRules)(
+    'owner type $ownerType with creator $creator: the new assignee is the $expected, audit row and task agree',
+    async ({ ownerType, creator, expected, createdByAfter }) => {
+      const owner = await prisma.user.create({
+        data: { username: uniq('own'), displayName: 'OO owner', userType: ownerType },
+      });
+      ctx.extraUserIds.push(owner.id);
+      const project = await makeProject(ctx, owner.id, [ctx.a.id, ctx.c.id]);
+      const ids = { third: ctx.c.id, owner: owner.id, deleted: ctx.a.id, none: null } as const;
+      const task = await prisma.task.create({
+        data: { projectId: project.id, createdBy: ids[creator], assignedTo: ctx.a.id, title: 'rule row' },
+      });
+
+      await deleteA(ctx);
+
+      const expectedId = expected === 'owner' ? owner.id : ctx.c.id;
+      const after = await prisma.task.findUnique({ where: { id: task.id } });
+      expect(after!.assignedTo).toBe(expectedId);
+      expect(after!.createdBy).toBe(createdByAfter === 'none' ? null : createdByAfter === 'owner' ? owner.id : ctx.c.id);
+      const rows = await prisma.agentAuditLog.findMany({
+        where: { resourceId: task.id, action: 'task.assignee_reassigned' },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0].details).toEqual({ reason: 'assignee_account_deleted', assignedTo: expectedId });
+      expect(JSON.stringify(rows)).not.toContain(ctx.a.id);
+    },
+  );
 
   it('unlinks the upload files of attachments deleted with A\'s own projects, keeps files still referenced by a surviving row, and never touches a ../ URL', async () => {
     const own = makeUploadFile(ctx, 'own');

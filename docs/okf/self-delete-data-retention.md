@@ -162,10 +162,18 @@ for a state that ends on the next reload.
   the user's personal data), including project-less ones. A `GLOBAL` entry
   that sits inside a project the user owns still goes with that project.
 - `tasks.assignedTo` naming the user on tasks in projects the user does not
-  own is reassigned to that project's owner, in the same transaction, and each
-  such task gets one `agent_audit_log` row as the timeline note
+  own is reassigned, in the same transaction, to that project's owner, except
+  when the owner is not a human (`userType` other than `HUMAN`) and the task
+  has a creator who is neither the deleted user nor the owner: then the
+  creator becomes the assignee. Reason: the connector proxy resolves connected
+  accounts through `tasks.createdBy`, and an agent owner must not become the
+  assignee of a task a third party created (the same rule `updateTask`
+  enforces). A task without a creator, or created by the deleted user, goes to
+  the owner; its creator is nulled by the user delete, so the proxy gets no
+  creator and no tokens. Each such task gets one `agent_audit_log` row as the
+  timeline note
   (`resourceType` `task`, `action` `task.assignee_reassigned`, `agentId` null,
-  `details` `{ reason: "assignee_account_deleted", assignedTo: <owner id> }`;
+  `details` `{ reason: "assignee_account_deleted", assignedTo: <new assignee id> }`;
   the deleted user's id is not written). Tasks assigned to the user inside
   projects the user owns are deleted with the project.
 - `tasks.reviewedBy` becomes null where it names the user (no reviewer).
