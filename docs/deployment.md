@@ -85,9 +85,9 @@ never answers, or that restarts in a loop, is reported only after about six
 minutes. Look at `make logs-api` in the meantime, or run
 `make status HEALTH_TIMEOUT=60` for a quick verdict.
 
-These two values cover `make deploy`, `make restart` and `make status` only. A
-relay deploy (`.relay.yml`) does not read the Docker health state or
-`HEALTH_TIMEOUT`: it polls the health route on its own, shorter schedule and
+These two values cover `make status` and every target that ends in it
+(`make up`, `make update`, `make restart`, `make deploy`). A relay deploy
+(`.relay.yml`) does not read the Docker health state or `HEALTH_TIMEOUT`: it polls the health route on its own, shorter schedule and
 rolls back when that runs out, so a migration of several minutes can still fail
 there.
 
