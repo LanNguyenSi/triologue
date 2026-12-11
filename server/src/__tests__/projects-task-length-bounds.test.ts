@@ -224,6 +224,10 @@ describe('PATCH/PUT task update - field length bounds', () => {
     { label: 'title as a one-element array of 50,000 characters', body: { title: ['x'.repeat(50000)] }, status: 400, error: /title must be a string/ },
     { label: 'title as a number', body: { title: 5 }, status: 400, error: /title must be a string/ },
     { label: 'title null', body: { title: null }, status: 400, error: /title required/ },
+    { label: 'title of only blanks', body: { title: '   ' }, status: 400, error: /title required/ },
+    { label: 'title empty', body: { title: '' }, status: 400, error: /title required/ },
+    { label: 'title of blanks next to a description', body: { title: ' \t ', description: 'kept out' }, status: 400, error: /title required/ },
+    { label: 'description alone (title left unchanged)', body: { description: 'only this' }, status: 200, stored: { description: 9 } },
     { label: 'description null (clears the description)', body: { description: null }, status: 200, written: { description: null } },
     { label: 'description at the bound (10,000 characters)', body: { description: 'd'.repeat(DESCRIPTION_BOUND) }, status: 200, stored: { description: DESCRIPTION_BOUND } },
     { label: 'description past the bound (10,001 characters)', body: { description: 'd'.repeat(DESCRIPTION_BOUND + 1) }, status: 400, error: /description must be a string of at most 10,000 characters/ },
@@ -256,6 +260,8 @@ describe('PATCH/PUT task update - field length bounds', () => {
             expect(written[field]).toEqual(value);
           }
         }
+        // An absent title leaves the stored title unchanged.
+        if (!('title' in body)) expect(written).not.toHaveProperty('title');
         for (const [field, length] of Object.entries(stored ?? {})) {
           expect((written[field] as string).length).toBe(length);
         }

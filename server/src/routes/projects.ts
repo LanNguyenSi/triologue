@@ -2059,8 +2059,13 @@ async function updateTask(req: Request, res: Response) {
     if (req.body.title === null) {
       return res.status(400).json({ error: "title required" });
     }
-    if (req.body.title !== undefined)
+    if (req.body.title !== undefined) {
       data.title = String(req.body.title).trim();
+      // Same rule as createTask: a title of only blanks is no title.
+      if (!data.title) {
+        return res.status(400).json({ error: "title required" });
+      }
+    }
     if (req.body.description !== undefined) {
       data.description = req.body.description
         ? String(req.body.description).trim()

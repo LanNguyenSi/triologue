@@ -3,7 +3,7 @@ type: invariant
 title: "Self-deletion data retention: what DELETE /api/auth/me removes, anonymises and keeps"
 description: The exact statement of what account self-deletion does to every table, column and file that can hold the deleted user's id or personal text, with a one-line reason per kept item, including the opt-in that also deletes the user's messages.
 tags: [gdpr, self-delete, retention, prisma, privacy]
-timestamp: 2026-12-10T16:00:02Z
+timestamp: 2026-12-11T07:24:05Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/auth.ts
@@ -162,10 +162,23 @@ for a state that ends on the next reload.
   the user's personal data), including project-less ones. A `GLOBAL` entry
   that sits inside a project the user owns still goes with that project.
 - `tasks.assignedTo` naming the user on tasks in projects the user does not
-  own is reassigned to that project's owner, in the same transaction, and each
+  own is reassigned, in the same transaction, to that project's owner. The
+  exception is an owner that is not a human (`userType` other than `HUMAN`)
+  and a task with a third-party creator (neither the deleted user nor the
+  owner): the creator becomes the assignee when the creator is usable (the
+  account exists, is active, is not deleted and is in the project's
+  `teamMemberIds`); otherwise the owner is the assignee and `tasks.createdBy`
+  is set to null in the same statement. Reason: the connector proxy resolves
+  connected accounts through `tasks.createdBy`, and an agent owner must not be
+  the assignee of a task a third party still created (the rule `updateTask`
+  enforces). The usable check sees the deactivation of the deleted user's
+  agents and the removal of the user from `teamMemberIds`, which run earlier
+  in the transaction. A task without a creator, or created by the deleted user
+  or the owner, goes to the owner; a creator that is the deleted user is
+  nulled by the user delete, so the proxy gets no creator and no tokens. Each
   such task gets one `agent_audit_log` row as the timeline note
   (`resourceType` `task`, `action` `task.assignee_reassigned`, `agentId` null,
-  `details` `{ reason: "assignee_account_deleted", assignedTo: <owner id> }`;
+  `details` `{ reason: "assignee_account_deleted", assignedTo: <new assignee id> }`;
   the deleted user's id is not written). Tasks assigned to the user inside
   projects the user owns are deleted with the project.
 - `tasks.reviewedBy` becomes null where it names the user (no reviewer).

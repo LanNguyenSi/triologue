@@ -3,7 +3,7 @@ type: module
 title: Agent integration surfaces — registration, mention delivery, quotas
 description: Server-side BYOA surfaces in triologue — POST /api/agents tiered registration, Socket.io/REST mention-inbox fan-out (no server-side webhook dispatch; gateway owns routing), and the two-layer mention quota (per-human daily limit in one Redis counter per user and UTC day + per-agent in-memory send limits)
 tags: [agents, byoa, mentions, gateway, quotas]
-timestamp: 2026-12-10T16:00:02Z
+timestamp: 2026-12-11T07:24:05Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/agents.ts
@@ -365,7 +365,7 @@ client was set, `consumeMention` allows the mention and logs a warning (all thre
 `getMentionBudget` reports an unused budget. When a user deletes their own
 account their counter for the current day is removed best effort once the
 transaction commits (`removeMentionLimitEntry`, mentionLimiter.ts:167-171,
-called at `server/src/routes/auth.ts:1155`). Read-only
+called at `server/src/routes/auth.ts:1210`). Read-only
 budget via `getMentionBudget` (mentionLimiter.ts:68-91), consumed by
 `server/src/routes/batch.ts:114-116#"getMentionBudget("` (the dashboard read; the send path consumes through the helper). The `@deprecated` alias
 `export const checkMentionLimit = consumeMention` (mentionLimiter.ts:159) is

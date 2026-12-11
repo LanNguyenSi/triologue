@@ -724,13 +724,19 @@ const DELETED_AGENT_DISPLAY_NAME = 'Deleted agent';
 // unlinkDeletedUploadFiles).
 // REASSIGNED: tasks.assignedTo naming this user on tasks in projects this
 // user does not own goes to that project's owner, with one task-scoped
-// agent_audit_log row per task as the timeline note.
+// agent_audit_log row per task as the timeline note. Exception: when the
+// owner is not a human and the task has a third-party creator, a usable
+// creator (active, not deleted, in teamMemberIds) becomes the assignee, and
+// an unusable one is set to null (createdBy) while the owner is the assignee
+// (see the reassignment statement below).
 // ANONYMISED (the row stays, the reference or the personal text goes):
 // tasks.createdBy, plugin_module_instances.createdBy,
 // plugin_module_runs.startedBy, project_plugin_links.linkedBy,
 // project_attachments.uploadedBy and agent_memory_entries.createdBy on rows
 // inside OTHER owners' projects (all SetNull: the row stays, the creator is
-// gone; readers render a null creator as a deleted user), threads.createdBy
+// gone; readers render a null creator as a deleted user; tasks.createdBy is
+// also nulled by the reassignment statement when an agent owner would
+// otherwise sit next to an unusable third-party creator), threads.createdBy
 // on every thread this user created (SetNull; the thread stays in its room, a
 // null creator can be resolved only by a room owner or admin or a system
 // admin), and
@@ -821,8 +827,8 @@ router.delete('/me', authenticate, async (req, res) => {
     //       task-update audit call (the new assignee, whoever ran the
     //       PATCH), and the task.assignee_reassigned rows this
     //       transaction inserts when an assignee deletes their account
-    //       (those carry the project owner's id, which a later self-delete
-    //       of that owner scrubs here as well), after
+    //       (those carry the new assignee's id, which a later self-delete
+    //       of that user scrubs here as well), after
     //       checking every logAuditEvent/withAudit call site in server/src
     //       for a details key that can hold a user id -- has that key
     //       removed via the jsonb `-` operator, leaving the row's own
@@ -1104,27 +1110,76 @@ router.delete('/me', authenticate, async (req, res) => {
       // in a project this user does NOT own that is assigned to this user goes
       // to that project's owner (the project owner's data stays usable), and
       // each such task gets one task-scoped agent_audit_log row as the
-      // timeline note. The row carries the new assignee (the owner) and a
-      // reason, never the deleted user's id, and agentId stays null. One
-      // statement so the audit rows are exactly the reassigned tasks. Tasks in
-      // projects this user owns are excluded: they are deleted with the
-      // project below. updatedAt is bumped by hand (raw SQL skips @updatedAt).
+      // timeline note. The row carries the new assignee and a reason, never
+      // the deleted user's id, and agentId stays null. One statement so the
+      // audit rows are exactly the reassigned tasks. Tasks in projects this
+      // user owns are excluded: they are deleted with the project below.
+      // updatedAt is bumped by hand (raw SQL skips @updatedAt).
+      // Who becomes the assignee: the owner, except when the owner is not a
+      // human (an agent) and the task has a creator who is neither this user
+      // nor the owner (a third party). An agent owner must not become the
+      // assignee of a task a third party created while that creator stays on
+      // the task, because the connector proxy resolves the connected-account
+      // tokens through task.createdBy, and updateTask refuses that assignment
+      // for anyone but the creator or an admin. So, for a non-human owner and a
+      // third-party creator: a usable creator (the account exists, isActive,
+      // not isDeleted, and is in the project's teamMemberIds) becomes the
+      // assignee; an unusable one (for instance an agent of this user, which
+      // the statement above deactivated, or one removed from the team) makes
+      // the owner the assignee and createdBy is set to null in the same
+      // statement, so the proxy has no account to resolve. A task without a
+      // creator, or created by this user or by the owner, goes to the owner
+      // (a creator that is this user is nulled by the user delete below), and
+      // connectors/proxy.ts passes a null creator id on, so no tokens. The
+      // deactivation of this user's agents and the removal of this user from
+      // teamMemberIds run earlier in this transaction, so the rule sees them.
       prisma.$executeRaw`
         WITH reassigned AS (
           UPDATE "tasks" t
-          SET "assignedTo" = p."ownerId", "updatedAt" = now()
-          FROM "projects" p
+          SET "assignedTo" = CASE
+                WHEN u."userType" <> 'HUMAN'
+                  AND t."createdBy" IS NOT NULL
+                  AND t."createdBy" <> ${userId}
+                  AND t."createdBy" <> p."ownerId"
+                  AND EXISTS (
+                    SELECT 1 FROM "users" c
+                    WHERE c.id = t."createdBy"
+                      AND c."isActive"
+                      AND NOT c."isDeleted"
+                      AND c.id = ANY(p."teamMemberIds")
+                  )
+                THEN t."createdBy"
+                ELSE p."ownerId"
+              END,
+              "createdBy" = CASE
+                WHEN u."userType" <> 'HUMAN'
+                  AND t."createdBy" IS NOT NULL
+                  AND t."createdBy" <> ${userId}
+                  AND t."createdBy" <> p."ownerId"
+                  AND NOT EXISTS (
+                    SELECT 1 FROM "users" c
+                    WHERE c.id = t."createdBy"
+                      AND c."isActive"
+                      AND NOT c."isDeleted"
+                      AND c.id = ANY(p."teamMemberIds")
+                  )
+                THEN NULL
+                ELSE t."createdBy"
+              END,
+              "updatedAt" = now()
+          FROM "projects" p, "users" u
           WHERE t."projectId" = p.id
+            AND u.id = p."ownerId"
             AND t."assignedTo" = ${userId}
             AND p."ownerId" <> ${userId}
-          RETURNING t.id AS "taskId", t."projectId" AS "projectId", p."ownerId" AS "ownerId"
+          RETURNING t.id AS "taskId", t."projectId" AS "projectId", t."assignedTo" AS "newAssignee"
         )
         INSERT INTO "agent_audit_log"
           (id, "timestamp", "agentId", action, "resourceType", "resourceId", "projectId", details, success)
         SELECT
           gen_random_uuid()::text, now(), NULL, 'task.assignee_reassigned', 'task',
           "taskId", "projectId",
-          jsonb_build_object('reason', 'assignee_account_deleted', 'assignedTo', "ownerId"),
+          jsonb_build_object('reason', 'assignee_account_deleted', 'assignedTo', "newAssignee"),
           true
         FROM reassigned
       `,
