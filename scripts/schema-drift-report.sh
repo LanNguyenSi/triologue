@@ -18,10 +18,27 @@
 # because prisma connection errors can name the database host. Lines
 # containing a URL are dropped from the diff as well.
 #
+# When the wait ends and the migrations are not finished, the diff is skipped:
+# a diff taken mid-migration can show differences the migration would remove,
+# so the run is recorded as ERROR ("migrations not finished"), never as a final
+# DRIFT. prisma migrate status prints the same "have failed" text for a
+# migration that is still running and for one that failed, so the record names
+# both. Rerun the script (or deploy again) once the api has finished starting
+# to get the verdict. Any other status failure (an unreachable database) goes
+# on to the diff, whose error code is recorded.
+#
+# The wait ends after DRIFT_WAIT_TRIES polls or DRIFT_WAIT_TRIES x 3 seconds on
+# the clock, whichever comes first (default: 90 s plus the poll under way), so
+# slow polls cannot stretch it. The relay kills any step past its 300 s step
+# timeout and a killed post_update step rolls the deploy back: a migration that
+# is merely slow must never be able to time the step out. Raising
+# DRIFT_WAIT_TRIES eats that margin; scripts/relay-config.test.sh fails when the
+# wait plus a 60 s diff margin exceeds the step timeout.
+#
 # Environment:
 #   DRIFT_STATUS_FILE  status file path (default: <repo>/backups/schema-drift.status)
 #   DRIFT_MAX_LINES    diff lines kept in the status file (default 40)
-#   DRIFT_WAIT_TRIES   migrate-status polls of 3 s each before the diff (default 30)
+#   DRIFT_WAIT_TRIES   migrate-status polls, 3 s apart, before the diff (default 30)
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,10 +49,24 @@ WAIT_TRIES="${DRIFT_WAIT_TRIES:-30}"
 ts="$(date -u +%FT%TZ)"
 
 # The api container's entrypoint may still be applying migrations when this
-# runs, so poll until none is pending (about 90 s at the default) before diffing.
+# runs, so poll until none is pending (about 90 s at the default) before
+# diffing. When the wait ends with migrations not finished, the inner check
+# prints DRIFT-WAIT-EXHAUSTED and exits 3 instead of diffing: the live schema
+# may be mid-change and a diff now could name objects the migration would still
+# create, so it must not be recorded as a final DRIFT.
 out="$(docker compose exec -T -e HOME=/tmp -e "DRIFT_WAIT_TRIES=$WAIT_TRIES" api sh -c '
   i=0
-  until npx prisma migrate status >/dev/null 2>&1 || [ "$i" -ge "$DRIFT_WAIT_TRIES" ]; do
+  start=$(date +%s)
+  until st=$(npx prisma migrate status 2>&1); do
+    if [ "$i" -ge "$DRIFT_WAIT_TRIES" ] || [ $(($(date +%s) - start)) -ge $((DRIFT_WAIT_TRIES * 3)) ]; then
+      case "$st" in
+        *"have not yet been applied"* | *"have failed"*)
+          echo DRIFT-WAIT-EXHAUSTED
+          exit 3
+          ;;
+      esac
+      break
+    fi
     i=$((i+1))
     sleep 3
   done
@@ -55,6 +86,16 @@ case "$rc" in
     if printf '%s\n' "$out" | grep -Eq '^ *\[[-+*]\]'; then
       state="DRIFT"
       body="$(printf '%s\n' "$out" | grep -v '://' | head -n "$MAX_LINES")"
+    else
+      state="ERROR"
+      body="check could not run (exit $rc)"
+    fi
+    ;;
+  3)
+    # Only the inner wait path (marker) defers; any other exit 3 is an ERROR.
+    if printf '%s\n' "$out" | grep -qx 'DRIFT-WAIT-EXHAUSTED'; then
+      state="ERROR"
+      body="check deferred: migrations not finished when the wait ended (still running, or failed: see the api log); diff skipped, not a verdict (re-run the report once the api finished starting)"
     else
       state="ERROR"
       body="check could not run (exit $rc)"

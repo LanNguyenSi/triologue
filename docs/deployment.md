@@ -87,9 +87,31 @@ minutes. Look at `make logs-api` in the meantime, or run
 
 These two values cover `make status` and every target that ends in it
 (`make up`, `make update`, `make restart`, `make deploy`). A relay deploy
-(`.relay.yml`) does not read the Docker health state or `HEALTH_TIMEOUT`: it polls the health route on its own, shorter schedule and
-rolls back when that runs out, so a migration of several minutes can still fail
-there.
+(`.relay.yml`) does not read the Docker health state or `HEALTH_TIMEOUT`.
+Its order after `compose up` is: the `post_update` steps first (the schema
+drift report, which waits up to about 90 s for pending migrations, see
+[Schema drift report](#schema-drift-report)), and only then the health
+gate: `health_retries` attempts against the health route at
+`health_interval_seconds` apart, currently 20 x 20 s. That window is
+400 s, and 380 s even when only the waits between the first and the last
+attempt are counted, so on either reading it outlasts the 300 s start
+period and the 360 s `HEALTH_TIMEOUT` default and a migration of several
+minutes no longer ends in a rollback. `scripts/relay-config.test.sh`
+fails when a `.relay.yml` change brings the window below either value,
+takes it outside the relay's bounds (1 to 30 attempts, 1 to 60 s
+interval), or lets the drift report's wait plus a 60 s diff margin
+exceed the relay's 300 s step timeout. The price is paid by a broken
+start: an api that never answers is reported only after the whole window,
+about 7 minutes including the drift step, so look at
+`docker compose logs api` meanwhile. Two config facts: the values take
+effect from the first deploy that ships them, because the relay reads
+`.relay.yml` after the pull (the `pre_update` steps, which run from the
+pre-pull tree, carry a one-deploy delay; the health gate does not), and
+after a rollback the health check uses the values of the configuration
+that was live before the deploy, so the first deploy that ships these
+values is still guarded by the old, shorter window during its own
+rollback. Both keys need an agent-relay that knows them; an older one ignores
+them and keeps 5 attempts at 5 s.
 
 After the wait passes, `status` also runs `curl -sf http://localhost:4001/api/health`
 and prints an informational line when the API answers on the host port. That
@@ -704,7 +726,8 @@ that still records exactly those two migrations as failed.
 ## Schema drift report
 
 The `post_update` step in `.relay.yml` runs `scripts/schema-drift-report.sh` after
-every relay deploy. It waits (about 90 s) until no migration is pending, then
+every relay deploy. It waits (at most about 90 s on the clock, polling `prisma
+migrate status` every 3 s) until no migration is pending, then
 runs `prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel
 prisma/schema.prisma --exit-code` inside the `api` container: a read-only
 comparison of the live database with `schema.prisma`. The script always exits
@@ -718,6 +741,26 @@ and the prisma error code (P1000, P1001, ...) when present are stored, since a
 connection error can name the database host. A run is recorded as DRIFT only
 when prisma exited 2 and its output carries diff markers; any other exit 2 is an
 ERROR.
+
+When the wait ends and the migrations are not finished, the diff does not run at
+all: taken mid-migration it can name objects the pending migration would still
+create, so the script records `ERROR` with `check deferred: migrations not
+finished ... diff skipped, not a verdict` and never a DRIFT it cannot stand
+behind. `prisma migrate status` reports a running migration and a failed one
+with the same text, so check the api log (`docker compose logs api`) when the
+record stays: a failed migration keeps the api from starting. An unreachable
+database is still recorded with its prisma error code. Re-run the report once the api has finished starting (`sh
+scripts/schema-drift-report.sh` from the repository root, or the next deploy)
+to get the verdict; until then the hourly cron repeats the `state=ERROR` FAIL
+line. The wait stays at about 90 s deliberately: a `post_update` step killed
+by the relay's 300 s step timeout triggers the automatic rollback, so the
+step must leave a solid margin for the diff, and 90 s of waiting plus a diff
+that takes seconds to well under a minute leaves well over 200 s of it. The
+api's start no longer needs to fit inside this step: the relay's health gate
+(see [Production deploy](#production-deploy)) outlasts a migration of several
+minutes. `scripts/relay-config.test.sh` fails when the wait plus a 60 s diff
+margin would exceed the step timeout (the relay default of 300 s, or an
+explicit `step_timeout_seconds` in `.relay.yml`).
 
 `scripts/check-schema-drift.sh` reads that file and prints one line, in the same
 style as the backup freshness check: `schema-drift OK`, `schema-drift FAIL`

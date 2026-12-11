@@ -1,6 +1,30 @@
 name: triologue
 health: /api/health
 health_port: 3001
+# Health gate after `compose up`. The relay does not read the Docker health
+# state or HEALTH_TIMEOUT: once `compose up` returned it runs the post_update
+# steps first (the schema drift report, up to about 90 s of waiting) and only
+# then polls the health route itself, `health_retries` attempts at
+# `health_interval_seconds` apart. The api's entrypoint runs prisma generate,
+# migrate deploy and the seed before /api/health answers, and its healthcheck
+# start period is 300s (docker-compose.yml), with the HEALTH_TIMEOUT default of
+# scripts/wait-healthy.sh at 360s; a gate shorter than that turns a long,
+# healthy migration into a rollback. 20 x 20s = 400s covers both (relay
+# bounds: health_retries 1 to 30, health_interval_seconds 1 to 60;
+# scripts/relay-config.test.sh fails when a change brings the window below
+# either value). The window is spent polling, not sleeping: the first passing
+# answer ends the gate, so a healthy start is reported within about one
+# interval. The price: a start that never becomes healthy is only reported
+# after the whole window (about 7 minutes, drift wait included); watch the api
+# container logs meanwhile. Two config facts: these values apply from the
+# first deploy that ships them (the relay reads `.relay.yml` after the pull,
+# unlike the pre_update steps, which come from the pre-pull tree), and the
+# health check the relay runs after a rollback uses the values of the
+# configuration that was live before the deploy, so on the first deploy that
+# ships these values, its own rollback is still guarded by the old, shorter
+# window.
+health_retries: 20
+health_interval_seconds: 20
 compose_file: docker-compose.yml
 pre_update:
   # Self-heal missing .env. The triologue compose file declares
@@ -61,8 +85,19 @@ post_update:
   # pending, runs the diff inside the api container, prints the result and
   # records it in backups/schema-drift.status, so a drift
   # outlives the deploy log. An optional hourly scripts/check-schema-drift.sh
-  # cron turns that record into a log line (see docs/deployment.md). The script always exits 0: a failing post_update
-  # step triggers the automatic rollback, which rebuilds the previous commit but
+  # cron turns that record into a log line (see docs/deployment.md). When the
+  # wait ends and the migrations are not finished, the script skips the diff and
+  # records ERROR ("migrations not finished"), never a final DRIFT: a diff
+  # taken mid-migration can name objects the pending migration would still
+  # create. Re-run the report (or deploy again) once the api finished starting
+  # for the verdict. The wait stays at about 90 s on purpose: a step past the
+  # relay's 300 s step timeout is killed, and a killed post_update step rolls
+  # the deploy back even though the migration is healthy. 90 s of waiting
+  # plus a diff that takes seconds to well under a minute keeps a margin of
+  # well over 200 s; scripts/relay-config.test.sh fails when the wait plus a
+  # 60 s diff margin would exceed the step timeout. The script always exits 0:
+  # a failing post_update step triggers the automatic rollback, which rebuilds
+  # the previous commit but
   # cannot change the database, so it would not repair drift. (The step can
   # still hit the relay's step timeout if the database is unreachable.)
   # A block scalar on purpose: as a plain scalar the ": " inside the echo text
