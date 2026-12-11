@@ -523,47 +523,106 @@ describeOrSkip('DELETE /api/auth/me and other owners projects', () => {
   });
 
   // Who becomes the assignee of a task A leaves behind in another owner's
-  // project. `creator` names who created the task: a third party (C), the
-  // owner (B), A itself, or nobody.
+  // project, and who stays its creator. `creator` names who created the task:
+  // C (an active, undeleted member of the project's team), the owner, A
+  // itself, nobody, an agent A registered (deactivated in the same
+  // transaction), an account deactivated earlier, a soft-deleted account, or
+  // an active account that is not in the project's teamMemberIds. A non-human
+  // owner gets a task only while no third party stays creator; an unusable
+  // third-party creator is nulled and the owner takes the task.
+  type Creator = 'third' | 'owner' | 'deleted' | 'none' | 'agentOfDeleted' | 'inactive' | 'softDeleted' | 'notInTeam';
   const assigneeRules: Array<{
-    ownerType: 'HUMAN' | 'AI_AGENT';
-    creator: 'third' | 'owner' | 'deleted' | 'none';
-    expected: 'owner' | 'third';
-    createdByAfter: 'third' | 'owner' | 'none';
+    ownerType: 'HUMAN' | 'AI_AGENT' | 'AI_ICE';
+    creator: Creator;
+    expected: 'owner' | 'creator';
+    createdByAfter: 'creator' | 'owner' | 'none';
   }> = [
-    { ownerType: 'HUMAN', creator: 'third', expected: 'owner', createdByAfter: 'third' },
+    { ownerType: 'HUMAN', creator: 'third', expected: 'owner', createdByAfter: 'creator' },
     { ownerType: 'HUMAN', creator: 'deleted', expected: 'owner', createdByAfter: 'none' },
-    { ownerType: 'AI_AGENT', creator: 'third', expected: 'third', createdByAfter: 'third' },
+    { ownerType: 'HUMAN', creator: 'inactive', expected: 'owner', createdByAfter: 'creator' },
+    { ownerType: 'AI_AGENT', creator: 'third', expected: 'creator', createdByAfter: 'creator' },
     { ownerType: 'AI_AGENT', creator: 'owner', expected: 'owner', createdByAfter: 'owner' },
     { ownerType: 'AI_AGENT', creator: 'deleted', expected: 'owner', createdByAfter: 'none' },
     { ownerType: 'AI_AGENT', creator: 'none', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_AGENT', creator: 'agentOfDeleted', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_AGENT', creator: 'inactive', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_AGENT', creator: 'softDeleted', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_AGENT', creator: 'notInTeam', expected: 'owner', createdByAfter: 'none' },
+    { ownerType: 'AI_ICE', creator: 'third', expected: 'creator', createdByAfter: 'creator' },
+    { ownerType: 'AI_ICE', creator: 'inactive', expected: 'owner', createdByAfter: 'none' },
   ];
 
   it.each(assigneeRules)(
-    'owner type $ownerType with creator $creator: the new assignee is the $expected, audit row and task agree',
+    'owner type $ownerType with creator $creator: the new assignee is the $expected, createdBy is $createdByAfter, audit row and task agree',
     async ({ ownerType, creator, expected, createdByAfter }) => {
       const owner = await prisma.user.create({
         data: { username: uniq('own'), displayName: 'OO owner', userType: ownerType },
       });
       ctx.extraUserIds.push(owner.id);
-      const project = await makeProject(ctx, owner.id, [ctx.a.id, ctx.c.id]);
-      const ids = { third: ctx.c.id, owner: owner.id, deleted: ctx.a.id, none: null } as const;
+      // The creator account for every third-party kind; `third` is C itself.
+      let creatorId: string | null = null;
+      let inTeam = true;
+      if (creator === 'third') creatorId = ctx.c.id;
+      else if (creator === 'owner') creatorId = owner.id;
+      else if (creator === 'deleted') creatorId = ctx.a.id;
+      else if (creator !== 'none') {
+        const flags =
+          creator === 'inactive' ? { isActive: false } : creator === 'softDeleted' ? { isDeleted: true } : {};
+        const user = await prisma.user.create({
+          data: {
+            username: uniq('cr'),
+            displayName: 'OO creator',
+            userType: creator === 'agentOfDeleted' ? 'AI_AGENT' : 'HUMAN',
+            ...flags,
+          },
+        });
+        ctx.extraUserIds.push(user.id);
+        creatorId = user.id;
+        inTeam = creator !== 'notInTeam';
+        if (creator === 'agentOfDeleted') {
+          await prisma.agentToken.create({
+            data: {
+              token: `byoa_${uniq('tok')}`,
+              name: uniq('agent'),
+              mentionKey: uniq('mk'),
+              userId: user.id,
+              createdById: ctx.a.id,
+              status: 'active',
+              isActive: true,
+            },
+          });
+        }
+      }
+      const team = [ctx.a.id, ctx.c.id, ...(creatorId && inTeam && creator !== 'deleted' && creator !== 'owner' ? [creatorId] : [])];
+      const project = await makeProject(ctx, owner.id, team);
       const task = await prisma.task.create({
-        data: { projectId: project.id, createdBy: ids[creator], assignedTo: ctx.a.id, title: 'rule row' },
+        data: { projectId: project.id, createdBy: creatorId, assignedTo: ctx.a.id, title: 'rule row' },
       });
 
       await deleteA(ctx);
 
-      const expectedId = expected === 'owner' ? owner.id : ctx.c.id;
+      const expectedId = expected === 'owner' ? owner.id : creatorId;
       const after = await prisma.task.findUnique({ where: { id: task.id } });
       expect(after!.assignedTo).toBe(expectedId);
-      expect(after!.createdBy).toBe(createdByAfter === 'none' ? null : createdByAfter === 'owner' ? owner.id : ctx.c.id);
+      expect(after!.createdBy).toBe(createdByAfter === 'none' ? null : createdByAfter === 'owner' ? owner.id : creatorId);
       const rows = await prisma.agentAuditLog.findMany({
         where: { resourceId: task.id, action: 'task.assignee_reassigned' },
       });
       expect(rows).toHaveLength(1);
       expect(rows[0].details).toEqual({ reason: 'assignee_account_deleted', assignedTo: expectedId });
       expect(JSON.stringify(rows)).not.toContain(ctx.a.id);
+
+      // Where the owner took the task, the owner can move it: the new
+      // assignee is the one allowed to change its status.
+      if (expected === 'owner' && ownerType !== 'HUMAN') {
+        const ownerToken = jwt.sign({ userId: owner.id }, process.env.JWT_SECRET!, { expiresIn: '1h' });
+        const moved = await request(app)
+          .patch(`/api/projects/tasks/${task.id}`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ status: 'in_progress' });
+        expect(moved.status).toBe(200);
+        expect((await prisma.task.findUnique({ where: { id: task.id } }))!.status).toBe('in_progress');
+      }
     },
   );
 

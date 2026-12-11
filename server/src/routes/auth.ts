@@ -724,13 +724,19 @@ const DELETED_AGENT_DISPLAY_NAME = 'Deleted agent';
 // unlinkDeletedUploadFiles).
 // REASSIGNED: tasks.assignedTo naming this user on tasks in projects this
 // user does not own goes to that project's owner, with one task-scoped
-// agent_audit_log row per task as the timeline note.
+// agent_audit_log row per task as the timeline note. Exception: when the
+// owner is not a human and the task has a third-party creator, a usable
+// creator (active, not deleted, in teamMemberIds) becomes the assignee, and
+// an unusable one is set to null (createdBy) while the owner is the assignee
+// (see the reassignment statement below).
 // ANONYMISED (the row stays, the reference or the personal text goes):
 // tasks.createdBy, plugin_module_instances.createdBy,
 // plugin_module_runs.startedBy, project_plugin_links.linkedBy,
 // project_attachments.uploadedBy and agent_memory_entries.createdBy on rows
 // inside OTHER owners' projects (all SetNull: the row stays, the creator is
-// gone; readers render a null creator as a deleted user), threads.createdBy
+// gone; readers render a null creator as a deleted user; tasks.createdBy is
+// also nulled by the reassignment statement when an agent owner would
+// otherwise sit next to an unusable third-party creator), threads.createdBy
 // on every thread this user created (SetNull; the thread stays in its room, a
 // null creator can be resolved only by a room owner or admin or a system
 // admin), and
@@ -1111,14 +1117,22 @@ router.delete('/me', authenticate, async (req, res) => {
       // updatedAt is bumped by hand (raw SQL skips @updatedAt).
       // Who becomes the assignee: the owner, except when the owner is not a
       // human (an agent) and the task has a creator who is neither this user
-      // nor the owner: then that creator. An agent owner must not become the
-      // assignee of a task a third party created, because the connector proxy
-      // resolves the connected-account tokens through task.createdBy, and
-      // updateTask refuses that assignment for anyone but the creator or an
-      // admin. A task without a creator, or created by this user, goes to the
-      // owner: createdBy is nulled by the user delete below, and
-      // connectors/proxy.ts then gets a null creator id, so resolveToken has
-      // no account to use (the agent owner gets no tokens).
+      // nor the owner (a third party). An agent owner must not become the
+      // assignee of a task a third party created while that creator stays on
+      // the task, because the connector proxy resolves the connected-account
+      // tokens through task.createdBy, and updateTask refuses that assignment
+      // for anyone but the creator or an admin. So, for a non-human owner and a
+      // third-party creator: a usable creator (the account exists, isActive,
+      // not isDeleted, and is in the project's teamMemberIds) becomes the
+      // assignee; an unusable one (for instance an agent of this user, which
+      // the statement above deactivated, or one removed from the team) makes
+      // the owner the assignee and createdBy is set to null in the same
+      // statement, so the proxy has no account to resolve. A task without a
+      // creator, or created by this user or by the owner, goes to the owner
+      // (a creator that is this user is nulled by the user delete below), and
+      // connectors/proxy.ts passes a null creator id on, so no tokens. The
+      // deactivation of this user's agents and the removal of this user from
+      // teamMemberIds run earlier in this transaction, so the rule sees them.
       prisma.$executeRaw`
         WITH reassigned AS (
           UPDATE "tasks" t
@@ -1127,8 +1141,30 @@ router.delete('/me', authenticate, async (req, res) => {
                   AND t."createdBy" IS NOT NULL
                   AND t."createdBy" <> ${userId}
                   AND t."createdBy" <> p."ownerId"
+                  AND EXISTS (
+                    SELECT 1 FROM "users" c
+                    WHERE c.id = t."createdBy"
+                      AND c."isActive"
+                      AND NOT c."isDeleted"
+                      AND c.id = ANY(p."teamMemberIds")
+                  )
                 THEN t."createdBy"
                 ELSE p."ownerId"
+              END,
+              "createdBy" = CASE
+                WHEN u."userType" <> 'HUMAN'
+                  AND t."createdBy" IS NOT NULL
+                  AND t."createdBy" <> ${userId}
+                  AND t."createdBy" <> p."ownerId"
+                  AND NOT EXISTS (
+                    SELECT 1 FROM "users" c
+                    WHERE c.id = t."createdBy"
+                      AND c."isActive"
+                      AND NOT c."isDeleted"
+                      AND c.id = ANY(p."teamMemberIds")
+                  )
+                THEN NULL
+                ELSE t."createdBy"
               END,
               "updatedAt" = now()
           FROM "projects" p, "users" u
