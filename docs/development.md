@@ -39,9 +39,8 @@ a random one. The password is only in `.env`.
 `make dev-full` then builds and starts the stack with `docker-compose.dev.yml`;
 the API comes up on `:4001` and the frontend on `:3000`. That dev file is its
 own compose project (`name: triologue-dev`, with its own containers and named
-volumes), but its `./backups` bind mount and host port `127.0.0.1:4001` are the
-ones production uses, so running both on one host from the same checkout
-collides on the port.
+volumes), but its host port `127.0.0.1:4001` is the one production uses, so
+running both on one host from the same checkout collides on the port.
 
 `make dev` starts just the backend (postgres + redis + api) on the same dev
 project, leaving you to run the frontend yourself: install its dependencies

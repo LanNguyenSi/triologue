@@ -9,8 +9,17 @@
 #
 # It backs `make status` (and so `make restart` and `make deploy`): a deploy
 # must not print a success line, nor unblock the next `make deploy` step, until
-# the containers are actually up. The api healthcheck alone carries a 90s
-# start period, so the old fixed `sleep 15` was too short to be honest.
+# the containers are actually up. The api healthcheck carries a 300s start
+# period (the entrypoint runs prisma generate, prisma migrate deploy and the
+# seed before /api/health answers), so the default HEALTH_TIMEOUT is 360s; the
+# old 90s start period and 120s timeout failed a deploy over a migration that
+# was still running. A longer migration needs both values raised together: the
+# start period (in both compose files and the image HEALTHCHECK, kept equal by
+# scripts/compose-lifecycle.test.sh) so Docker does not report the api
+# `unhealthy` mid-migration and this script fails at once, and the timeout so
+# the wait itself does not give up first. A healthy start is not slower: a
+# healthcheck that passes marks the container healthy right away, and the
+# script polls on its own schedule regardless of the start period.
 #
 # The verdict reads the run state (.State.Status) first and the healthcheck
 # second, because .State.Running stays true while a container is restarting or
@@ -43,7 +52,9 @@
 # lengthens the running phase that is still caught, but does not close the gap.
 #
 # Usage: wait-healthy.sh CONTAINER [CONTAINER ...]
-#   HEALTH_TIMEOUT   seconds to wait before declaring failure (default 120)
+#   HEALTH_TIMEOUT   seconds to wait before declaring failure (default 360;
+#                    keep it at least the api start_period of 300s, and raise
+#                    both for a longer migration)
 #   HEALTH_INTERVAL  seconds between polls (default 5)
 #
 # Exit codes: 0 = every container healthy, or running with no healthcheck to wait
@@ -55,7 +66,7 @@ set -eu
 
 usage() {
 	printf 'usage: %s CONTAINER [CONTAINER ...]\n' "${0##*/}" >&2
-	printf '  set HEALTH_TIMEOUT (default 120) and HEALTH_INTERVAL (default 5) in seconds\n' >&2
+	printf '  set HEALTH_TIMEOUT (default 360) and HEALTH_INTERVAL (default 5) in seconds\n' >&2
 }
 
 if [ "$#" -eq 0 ]; then
@@ -83,7 +94,7 @@ positive_int() {
 	fi
 }
 
-HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
+HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-360}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-5}"
 positive_int HEALTH_TIMEOUT "$HEALTH_TIMEOUT"
 positive_int HEALTH_INTERVAL "$HEALTH_INTERVAL"
