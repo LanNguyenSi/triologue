@@ -28,12 +28,13 @@
 # on to the diff, whose error code is recorded.
 #
 # The wait ends after DRIFT_WAIT_TRIES polls or DRIFT_WAIT_TRIES x 3 seconds on
-# the clock, whichever comes first (default: 90 s plus the poll under way), so
-# slow polls cannot stretch it. The relay kills any step past its 300 s step
-# timeout and a killed post_update step rolls the deploy back: a migration that
-# is merely slow must never be able to time the step out. Raising
-# DRIFT_WAIT_TRIES eats that margin; scripts/relay-config.test.sh fails when the
-# wait plus a 60 s diff margin exceeds the step timeout.
+# the clock, whichever comes first (default: 90 s plus the poll under way), and
+# `timeout` ends a hanging prisma call (30 s for a poll, 60 s for the diff; the
+# record is then ERROR with exit 124, or 137 when it had to be killed). The relay
+# kills any step past its 300 s step timeout and a killed post_update step rolls
+# the deploy back: a migration that is merely slow must not time the step out.
+# scripts/relay-config.test.sh fails when the wait and both limits together
+# exceed the step timeout. A hanging docker command itself has no limit here.
 #
 # Environment:
 #   DRIFT_STATUS_FILE  status file path (default: <repo>/backups/schema-drift.status)
@@ -57,7 +58,8 @@ ts="$(date -u +%FT%TZ)"
 out="$(docker compose exec -T -e HOME=/tmp -e "DRIFT_WAIT_TRIES=$WAIT_TRIES" api sh -c '
   i=0
   start=$(date +%s)
-  until st=$(npx prisma migrate status 2>&1); do
+  until st=$(timeout -k 5 30 npx prisma migrate status 2>&1); do
+    rc=$?
     if [ "$i" -ge "$DRIFT_WAIT_TRIES" ] || [ $(($(date +%s) - start)) -ge $((DRIFT_WAIT_TRIES * 3)) ]; then
       case "$st" in
         *"have not yet been applied"* | *"have failed"*)
@@ -65,12 +67,14 @@ out="$(docker compose exec -T -e HOME=/tmp -e "DRIFT_WAIT_TRIES=$WAIT_TRIES" api
           exit 3
           ;;
       esac
+      # a status call that hung says nothing about the migrations: no diff
+      case "$rc" in 124 | 137) exit "$rc" ;; esac
       break
     fi
     i=$((i+1))
     sleep 3
   done
-  npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
+  timeout -k 5 60 npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
 ' 2>&1)"
 rc=$?
 

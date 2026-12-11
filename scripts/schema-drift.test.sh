@@ -201,7 +201,7 @@ if [ -z "$script" ]; then
   echo "fake docker: no -c script in: $*" >&2
   exit 9
 fi
-PATH="$NPX_DIR:$PATH" sh -c "$script"
+PATH="$NPX_DIR:$PATH" sh -c 'echo $$ > "$INNER_PID_FILE"; eval "$1"' sh "$script"
 FAKE2
 cat > "$WORKDIR/npxbin/npx" <<'FAKEN'
 #!/bin/sh
@@ -211,10 +211,15 @@ case "$*" in
     n=$((n + 1))
     printf '%s' "$n" > "$POLL_COUNT_FILE"
     [ "$n" -ge "${FAKE_OK_AT:-999}" ] && exit 0
+    if [ "$n" -gt 50 ]; then # a wait without a limit must fail, not hang
+      kill "$(cat "$INNER_PID_FILE")"
+      exit 1
+    fi
     # what prisma 5 prints for the state under test
     case "${FAKE_STATUS:-running}" in
       running) echo "Following migration have failed:" ;;
       pending) echo "Following migrations have not yet been applied:" ;;
+      hanging) exit 124 ;; # what `timeout` returns for a call it ended
       unreachable) echo "Error: P1001: Can't reach database server at \`db:5432\`" ;;
     esac
     exit 1
@@ -235,6 +240,12 @@ cat > "$WORKDIR/npxbin/sleep" <<'FAKES'
 #!/bin/sh
 printf 'x' >> "$SLEEP_LOG"
 FAKES
+# `timeout -k <grace> <limit> cmd...`: run cmd (macOS has no timeout).
+cat > "$WORKDIR/npxbin/timeout" <<'FAKET'
+#!/bin/sh
+shift 3
+exec "$@"
+FAKET
 # A clock that advances FAKE_TICK seconds per reading (0: it stands still).
 cat > "$WORKDIR/npxbin/date" <<'FAKED'
 #!/bin/sh
@@ -242,13 +253,13 @@ t=$(cat "$CLOCK_FILE" 2>/dev/null || echo 1000)
 echo "$t"
 echo $((t + ${FAKE_TICK:-0})) > "$CLOCK_FILE"
 FAKED
-chmod +x "$WORKDIR/bin2/docker" "$WORKDIR/npxbin/npx" "$WORKDIR/npxbin/sleep" "$WORKDIR/npxbin/date"
+chmod +x "$WORKDIR/bin2/docker" "$WORKDIR/npxbin/npx" "$WORKDIR/npxbin/sleep" "$WORKDIR/npxbin/date" "$WORKDIR/npxbin/timeout"
 
 run_report_inner() { # <status file> <ok-at> [status kind] [clock tick]; sets rc, out
   rc=0
   out=$(PATH="$WORKDIR/bin2:$PATH" NPX_DIR="$WORKDIR/npxbin" DRIFT_STATUS_FILE="$1" \
     FAKE_OK_AT="$2" POLL_COUNT_FILE="$1.polls" DIFF_RAN_FILE="$1.diff" SLEEP_LOG="$1.sleep" \
-    FAKE_STATUS="${3:-running}" FAKE_TICK="${4:-0}" CLOCK_FILE="$1.clock" \
+    FAKE_STATUS="${3:-running}" FAKE_TICK="${4:-0}" CLOCK_FILE="$1.clock" INNER_PID_FILE="$1.pid" \
     DRIFT_WAIT_TRIES=3 sh "$REPORT") || rc=$?
 }
 
@@ -326,6 +337,18 @@ run_report_inner() { # <status file> <ok-at> [status kind] [clock tick]; sets rc
     pass "(j5) slow polls: the wait ends on the clock, not on the poll count"
   else
     fail "(j5) slow polls: rc=$rc sleeps=$sleeps out=$out file=$(cat "$f" 2>/dev/null)"
+  fi
+}
+
+# (j6) status calls that hang until their limit: no verdict, so no diff either.
+{
+  f="$WORKDIR/j6/status"
+  mkdir -p "$WORKDIR/j6"
+  run_report_inner "$f" 999 hanging
+  if [ "$rc" -eq 0 ] && grep -q "check could not run (exit 124)" "$f" && [ ! -e "$f.diff" ]; then
+    pass "(j6) hanging status calls: ERROR with exit 124, diff skipped"
+  else
+    fail "(j6) hanging status calls: rc=$rc out=$out file=$(cat "$f" 2>/dev/null)"
   fi
 }
 

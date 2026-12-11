@@ -9,7 +9,7 @@
 # healthcheck start_period (from docker-compose.yml) and the HEALTH_TIMEOUT
 # default (from scripts/wait-healthy.sh), stay inside the relay's bounds
 # (retries 1..30, interval 1..60), and the drift report's wait must stay under
-# the relay step timeout together with a diff margin. Negative controls run
+# the relay step timeout together with its limits for prisma calls. Negative controls run
 # the same guard against mutated copies, so a weakened check fails this script.
 # Needs js-yaml from the root node_modules (npm ci at the repository root).
 #   bash scripts/relay-config.test.sh [path to .relay.yml]
@@ -234,12 +234,19 @@ if (doc.step_timeout_seconds !== undefined) {
     ok(`step_timeout_seconds=${stepTimeout} overrides the relay default 300`);
   }
 }
-const DIFF_MARGIN = 60;
+// Worst case of the step: the wait, the poll under way and the diff, the last
+// two at their `timeout -k <grace> <limit>` (both numbers count).
+const limit = (cmd) => {
+  const m = new RegExp(`timeout -k (\\d+) (\\d+) npx prisma migrate ${cmd}\\b`).exec(driftSrc);
+  if (!m) fail(`scripts/schema-drift-report.sh runs prisma migrate ${cmd} without a timeout`);
+  return m ? Number(m[1]) + Number(m[2]) : 0;
+};
+const CALL_LIMITS = limit("status") + limit("diff");
 if (Number.isFinite(driftWait)) {
-  if (driftWait + DIFF_MARGIN <= stepTimeout) {
-    ok(`drift wait ${driftWait}s + ${DIFF_MARGIN}s diff margin fits the step timeout ${stepTimeout}s`);
+  if (driftWait + CALL_LIMITS <= stepTimeout) {
+    ok(`drift wait ${driftWait}s + ${CALL_LIMITS}s for prisma calls fits the step timeout ${stepTimeout}s`);
   } else {
-    fail(`drift wait ${driftWait}s + ${DIFF_MARGIN}s diff margin exceeds the relay step timeout ${stepTimeout}s (a killed post_update step rolls the deploy back)`);
+    fail(`drift wait ${driftWait}s + ${CALL_LIMITS}s for prisma calls exceeds the relay step timeout ${stepTimeout}s (a killed post_update step rolls the deploy back)`);
   }
 }
 
@@ -333,6 +340,10 @@ sed '/^health_interval_seconds:/d' "$CONFIG" > "$WORKDIR/mut/no-interval.yml"
 expect_fail "health_interval_seconds removed" "health_interval_seconds is missing" "$WORKDIR/mut/no-interval.yml"
 sed 's/^health_retries: .*/health_retries: 40/' "$CONFIG" > "$WORKDIR/mut/retries-40.yml"
 expect_fail "health_retries above the bound" "health_retries=40 is outside the relay bounds 1..30" "$WORKDIR/mut/retries-40.yml"
+sed 's/^health_retries: .*/health_retries: 0/' "$CONFIG" > "$WORKDIR/mut/retries-0.yml"
+expect_fail "health_retries below the bound" "health_retries=0 is outside the relay bounds 1..30" "$WORKDIR/mut/retries-0.yml"
+sed 's/^health_retries: .*/health_retries: 19/' "$CONFIG" > "$WORKDIR/mut/retries-19.yml"
+expect_pass "a window between attempts exactly at the floor" "$WORKDIR/mut/retries-19.yml"
 sed 's/^health_interval_seconds: .*/health_interval_seconds: 61/' "$CONFIG" > "$WORKDIR/mut/interval-61.yml"
 expect_fail "health_interval_seconds above the bound" "health_interval_seconds=61 is outside the relay bounds 1..60" "$WORKDIR/mut/interval-61.yml"
 sed 's/^health_retries: .*/health_retries: 2.5/' "$CONFIG" > "$WORKDIR/mut/retries-float.yml"
@@ -347,6 +358,10 @@ sed 's/start_period: 300s/start_period: 420s/' "$ROOT/docker-compose.yml" > "$WO
 expect_fail "api start_period raised past the window" "is less than the required 420s" "$CONFIG" "$WORKDIR/mut/compose-420.yml"
 sed 's/DRIFT_WAIT_TRIES:-30/DRIFT_WAIT_TRIES:-90/' "$ROOT/scripts/schema-drift-report.sh" > "$WORKDIR/mut/drift-90.sh"
 expect_fail "drift wait past the step timeout" "exceeds the relay step timeout 300s" "$CONFIG" "$ROOT/docker-compose.yml" "$ROOT/scripts/wait-healthy.sh" "$WORKDIR/mut/drift-90.sh"
+for cmd in status diff; do
+  sed "s/timeout -k [0-9]* [0-9]* npx prisma migrate $cmd/npx prisma migrate $cmd/" "$ROOT/scripts/schema-drift-report.sh" > "$WORKDIR/mut/no-limit-$cmd.sh"
+  expect_fail "prisma migrate $cmd without a timeout" "runs prisma migrate $cmd without a timeout" "$CONFIG" "$ROOT/docker-compose.yml" "$ROOT/scripts/wait-healthy.sh" "$WORKDIR/mut/no-limit-$cmd.sh"
+done
 sed 's/DRIFT_WAIT_TRIES:-30/DRIFT_WAIT_TRIES:-40/' "$ROOT/scripts/schema-drift-report.sh" > "$WORKDIR/mut/drift-40.sh"
 cp "$CONFIG" "$WORKDIR/mut/step-100.yml"
 printf 'step_timeout_seconds: 100\n' >> "$WORKDIR/mut/step-100.yml"

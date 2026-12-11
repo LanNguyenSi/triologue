@@ -99,10 +99,10 @@ period and the 360 s `HEALTH_TIMEOUT` default and a migration of several
 minutes no longer ends in a rollback. `scripts/relay-config.test.sh`
 fails when a `.relay.yml` change brings the window below either value,
 takes it outside the relay's bounds (1 to 30 attempts, 1 to 60 s
-interval), or lets the drift report's wait plus a 60 s diff margin
-exceed the relay's 300 s step timeout. The price is paid by a broken
+interval), or lets the drift report's wait and its limits for prisma calls
+together exceed the relay's 300 s step timeout. The price is paid by a broken
 start: an api that never answers is reported only after the whole window,
-about 7 minutes including the drift step, so look at
+about 8 minutes including the drift step, so look at
 `docker compose logs api` meanwhile. Two config facts: the values take
 effect from the first deploy that ships them, because the relay reads
 `.relay.yml` after the pull (the `pre_update` steps, which run from the
@@ -754,12 +754,13 @@ scripts/schema-drift-report.sh` from the repository root, or the next deploy)
 to get the verdict; until then the hourly cron repeats the `state=ERROR` FAIL
 line. The wait stays at about 90 s deliberately: a `post_update` step killed
 by the relay's 300 s step timeout triggers the automatic rollback, so the
-step must leave a solid margin for the diff, and 90 s of waiting plus a diff
-that takes seconds to well under a minute leaves well over 200 s of it. The
+script also ends a hanging prisma call (30 s for a status poll, 60 s for the
+diff; the record is then `ERROR` with exit 124 or 137) and the step takes about
+200 s at worst. Only a hanging `docker` command is not limited by the script. The
 api's start no longer needs to fit inside this step: the relay's health gate
 (see [Production deploy](#production-deploy)) outlasts a migration of several
-minutes. `scripts/relay-config.test.sh` fails when the wait plus a 60 s diff
-margin would exceed the step timeout (the relay default of 300 s, or an
+minutes. `scripts/relay-config.test.sh` fails when the wait and these limits
+together would exceed the step timeout (the relay default of 300 s, or an
 explicit `step_timeout_seconds` in `.relay.yml`).
 
 `scripts/check-schema-drift.sh` reads that file and prints one line, in the same
