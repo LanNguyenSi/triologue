@@ -166,6 +166,21 @@ check_health_timeout() {
   fi
 }
 
+# Runs a check against a broken copy. It passes only when the check fails with
+# the expected message, so a copy the check cannot even parse is not mistaken
+# for proof that the comparison works.
+expect_failure() {
+  local label="$1" expected="$2" out
+  shift 2
+  if out="$("$@" 2>&1)"; then
+    fail "control: the check passed $label"
+  elif [[ "$out" != *"$expected"* ]]; then
+    fail "control: the check failed $label for another reason: $out"
+  else
+    pass "control: the check fails $label"
+  fi
+}
+
 # Runs a check against the real file and reports one PASS or one FAIL.
 guard() {
   local label="$1" out
@@ -185,7 +200,6 @@ guard "compose: api trusts two proxy hops by default" check_trust_proxy "$COMPOS
 guard "compose.dev: api lifecycle keys" check_compose "$DEV_COMPOSE_FILE"
 guard "compose.dev: stop_grace_period is longer than the close timeout" check_grace_vs_timeout "$DEV_COMPOSE_FILE" "$SHUTDOWN_FILE"
 guard "compose.dev: api start_period matches the image HEALTHCHECK" check_start_period "$DEV_COMPOSE_FILE" "$DOCKERFILE"
-guard "compose.dev: HEALTH_TIMEOUT default covers the api start_period" check_health_timeout "$DEV_COMPOSE_FILE" "$WAIT_HEALTHY_FILE"
 guard "entrypoint: exec node dist/index.js" check_entrypoint "$ENTRYPOINT_FILE"
 guard "makefile: status waits for all four containers" check_makefile "$MAKEFILE"
 
@@ -296,43 +310,40 @@ if [ -z "$compose_sp" ]; then
   fail "control: could not parse the prod compose api start_period"
 else
   sed "s/^      start_period: ${compose_sp}s\$/      start_period: $((compose_sp + 30))s/" "$COMPOSE_FILE" > "$mut/compose-start-period-shifted.yml"
-  if out="$(check_start_period "$mut/compose-start-period-shifted.yml" "$DOCKERFILE" 2>&1)"; then
-    fail "control: start period check passed a prod compose start_period shifted from ${compose_sp}s"
-  else
-    pass "control: start period check fails a prod compose start_period shifted from ${compose_sp}s"
-  fi
+  expect_failure "a prod compose start_period shifted from ${compose_sp}s" "is not equal to the image --start-period" \
+    check_start_period "$mut/compose-start-period-shifted.yml" "$DOCKERFILE"
 fi
 
 if [ -z "$dev_sp" ]; then
   fail "control: could not parse the dev compose api start_period"
 else
   sed "s/^      start_period: ${dev_sp}s\$/      start_period: $((dev_sp + 30))s/" "$DEV_COMPOSE_FILE" > "$mut/compose-dev-start-period-shifted.yml"
-  if out="$(check_start_period "$mut/compose-dev-start-period-shifted.yml" "$DOCKERFILE" 2>&1)"; then
-    fail "control: start period check passed a dev compose start_period shifted from ${dev_sp}s"
-  else
-    pass "control: start period check fails a dev compose start_period shifted from ${dev_sp}s"
-  fi
+  expect_failure "a dev compose start_period shifted from ${dev_sp}s" "is not equal to the image --start-period" \
+    check_start_period "$mut/compose-dev-start-period-shifted.yml" "$DOCKERFILE"
 fi
 
 if [ -z "$image_sp" ]; then
   fail "control: could not parse the image --start-period"
 else
   sed "s/--start-period=${image_sp}s/--start-period=$((image_sp + 30))s/" "$DOCKERFILE" > "$mut/Dockerfile-start-period-shifted"
-  if out="$(check_start_period "$COMPOSE_FILE" "$mut/Dockerfile-start-period-shifted" 2>&1)"; then
-    fail "control: start period check passed an image --start-period shifted from ${image_sp}s against a ${compose_sp}s compose"
-  else
-    pass "control: start period check fails an image --start-period shifted from ${image_sp}s against a ${compose_sp}s compose"
-  fi
+  expect_failure "an image --start-period shifted from ${image_sp}s against a ${compose_sp}s compose" "is not equal to the image --start-period" \
+    check_start_period "$COMPOSE_FILE" "$mut/Dockerfile-start-period-shifted"
 fi
 
 if [ -z "$timeout_default" ] || [ -z "$compose_sp" ]; then
   fail "control: could not parse the HEALTH_TIMEOUT default or the prod compose api start_period"
 else
   sed "s/^HEALTH_TIMEOUT=\"\${HEALTH_TIMEOUT:-${timeout_default}}\"\$/HEALTH_TIMEOUT=\"\${HEALTH_TIMEOUT:-$((compose_sp - 1))}\"/" "$WAIT_HEALTHY_FILE" > "$mut/wait-healthy-short-timeout.sh"
-  if out="$(check_health_timeout "$COMPOSE_FILE" "$mut/wait-healthy-short-timeout.sh" 2>&1)"; then
-    fail "control: health timeout check passed a HEALTH_TIMEOUT default of $((compose_sp - 1))s against a ${compose_sp}s start_period"
+  expect_failure "a HEALTH_TIMEOUT default of $((compose_sp - 1))s against a ${compose_sp}s start_period" "is shorter than the api start_period" \
+    check_health_timeout "$COMPOSE_FILE" "$mut/wait-healthy-short-timeout.sh"
+
+  # The rule is >=: a timeout equal to the start period is allowed.
+  sed "s/^HEALTH_TIMEOUT=\"\${HEALTH_TIMEOUT:-${timeout_default}}\"\$/HEALTH_TIMEOUT=\"\${HEALTH_TIMEOUT:-${compose_sp}}\"/" "$WAIT_HEALTHY_FILE" > "$mut/wait-healthy-equal-timeout.sh"
+  if cmp -s "$WAIT_HEALTHY_FILE" "$mut/wait-healthy-equal-timeout.sh" && [ "$timeout_default" != "$compose_sp" ]; then
+    fail "control: the equal-timeout copy was not changed"
   else
-    pass "control: health timeout check fails a HEALTH_TIMEOUT default of $((compose_sp - 1))s against a ${compose_sp}s start_period"
+    guard "control: health timeout check accepts a default equal to the ${compose_sp}s start_period" \
+      check_health_timeout "$COMPOSE_FILE" "$mut/wait-healthy-equal-timeout.sh"
   fi
 fi
 

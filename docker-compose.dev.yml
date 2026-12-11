@@ -99,9 +99,8 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      # Same 300s start period and the same pairing with the
-      # HEALTH_TIMEOUT default of scripts/wait-healthy.sh (360) as the api
-      # healthcheck in docker-compose.yml; a healthy start is not slower.
+      # The same 300s as the api healthcheck in docker-compose.yml and the
+      # image (the reason is recorded there). No dev target waits on it.
       start_period: 300s
     # No memory limit here on purpose; the reason is recorded with the api
     # service of docker-compose.yml (an unmeasured ceiling on a Node 22 process

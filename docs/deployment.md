@@ -80,7 +80,16 @@ does not give up first; `compose-lifecycle.test.sh` fails when the
 `HEALTH_TIMEOUT` default drops below the api start period. A healthy start is
 not slower: a healthcheck that passes marks the container `healthy` right
 away, inside the start period or after it, and the script's own polling does
-not depend on the start period.
+not depend on the start period. The price is paid by a broken start: an api that
+never answers, or that restarts in a loop, is reported only after about six
+minutes. Look at `make logs-api` in the meantime, or run
+`make status HEALTH_TIMEOUT=60` for a quick verdict.
+
+These two values cover `make deploy`, `make restart` and `make status` only. A
+relay deploy (`.relay.yml`) does not read the Docker health state or
+`HEALTH_TIMEOUT`: it polls the health route on its own, shorter schedule and
+rolls back when that runs out, so a migration of several minutes can still fail
+there.
 
 After the wait passes, `status` also runs `curl -sf http://localhost:4001/api/health`
 and prints an informational line when the API answers on the host port. That
