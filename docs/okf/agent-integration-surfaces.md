@@ -365,7 +365,7 @@ client was set, `consumeMention` allows the mention and logs a warning (all thre
 `getMentionBudget` reports an unused budget. When a user deletes their own
 account their counter for the current day is removed best effort once the
 transaction commits (`removeMentionLimitEntry`, mentionLimiter.ts:167-171,
-called at `server/src/routes/auth.ts:1155`). Read-only
+called at `server/src/routes/auth.ts:1210`). Read-only
 budget via `getMentionBudget` (mentionLimiter.ts:68-91), consumed by
 `server/src/routes/batch.ts:114-116#"getMentionBudget("` (the dashboard read; the send path consumes through the helper). The `@deprecated` alias
 `export const checkMentionLimit = consumeMention` (mentionLimiter.ts:159) is
