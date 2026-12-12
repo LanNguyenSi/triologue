@@ -4,8 +4,9 @@ import { mentionsHandle } from '../utils/mentions';
 
 /**
  * The daily mention quota for one message, applied by every path a human can
- * send a message through (socket message:send, POST /api/batch/messages and
- * the upload caption) before the message is written.
+ * send a message through (socket message:send, POST /api/batch/messages, the
+ * upload caption and the task status summary of resultRouterService) before the
+ * message is written.
  *
  * Only HUMAN senders are billed. A message costs one credit iff it mentions,
  * by the shared mention rule (mentionsHandle, the one the agent gateway uses

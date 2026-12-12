@@ -149,8 +149,7 @@ describe('message.content writers', () => {
 type QuotaClassification =
   | 'quota-checked'
   | 'agent sender'
-  | 'system sender'
-  | 'human sender, unbilled';
+  | 'system sender';
 
 // A human can reach the four quota-checked files (the Socket.io message:send
 // handler, batch, upload and the task status summary of resultRouterService);

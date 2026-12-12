@@ -18,13 +18,38 @@
  * existing try/catch. Mutation-check intent: removing the applyMentionQuota
  * call stops billing every billable row; removing the defuse lets an
  * over-the-limit summary keep a waking mention; removing the senderUserType
- * argument charges an agent sender as if it were human.
+ * argument charges an agent sender as if it were human; reading the route's
+ * updater type as HUMAN (the PATCH row) bills an agent; defusing on the warning
+ * threshold too (the 12th-credit row) strips a mention the sender may still use.
  */
+
+let currentUser: { id: string; username: string; userType: string; displayName: string; isAdmin: boolean };
+
+jest.mock('../middleware/auth', () => ({
+  authenticate: (req: { user?: unknown }, _res: unknown, next: () => void) => {
+    (req as { user: unknown }).user = currentUser;
+    next();
+  },
+}));
+
+jest.mock('../services/taskPushService', () => ({
+  emitTaskAssignedIfAgent: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('../plugins/manager', () => ({
+  pluginManager: {
+    emit: jest.fn().mockResolvedValue(undefined),
+    initialize: jest.fn(),
+    isPluginActive: jest.fn().mockReturnValue(false),
+  },
+}));
 
 jest.mock('../lib/prisma', () => ({
   __esModule: true,
   default: {
-    task: { findUnique: jest.fn() },
+    task: { findUnique: jest.fn(), update: jest.fn() },
+    roomParticipant: { findUnique: jest.fn() },
+    agentAuditLog: { create: jest.fn() },
     project: { findUnique: jest.fn() },
     user: { findUnique: jest.fn() },
     message: { create: jest.fn() },
@@ -46,6 +71,9 @@ import { onTaskStatusChanged } from '../services/resultRouterService';
 import { setMentionRedis, type MentionRedis } from '../services/mentionLimiter';
 import { mentionsHandle } from '../utils/mentions';
 import type { IoLike } from '../types/io';
+import express from 'express';
+import request from './helpers/loopbackRequest';
+import { projectRoutes } from '../routes/projects';
 
 class FakeRedis implements MentionRedis {
   counters = new Map<string, number>();
@@ -105,6 +133,10 @@ interface Row {
   credit: 'bill' | 'none' | 'inc';
   // Whether the posted content still wakes a room agent via mentionsHandle.
   wakesAgent: boolean;
+  // Status the summary is built for (default done) and, for in_review, the
+  // reviewer the summary names as @handle.
+  newStatus?: 'done' | 'in_review';
+  reviewerId?: string;
 }
 
 const rows: Row[] = [
@@ -199,6 +231,46 @@ const rows: Row[] = [
     credit: 'inc',
     wakesAgent: false,
   },
+  {
+    case: 'in_review, human updater, foreign agent reviewer, under the limit: posted with mention and billed',
+    updatedByUserType: 'HUMAN',
+    title: 'Login bug',
+    assigneeId: 'assignee-human',
+    users: { 'assignee-human': 'humanassignee', 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 0,
+    credit: 'bill',
+    wakesAgent: true,
+    newStatus: 'in_review',
+    reviewerId: 'agent-foreign',
+  },
+  {
+    case: 'in_review, agent updater, foreign agent reviewer: never billed',
+    updatedByUserType: 'AI_AGENT',
+    title: 'Login bug',
+    assigneeId: 'assignee-human',
+    users: { 'assignee-human': 'humanassignee', 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 0,
+    credit: 'none',
+    wakesAgent: true,
+    newStatus: 'in_review',
+    reviewerId: 'agent-foreign',
+  },
+  {
+    // The limiter reports the warning on the 12th credit (usedBefore 11). The
+    // summary has no channel to show it, so it is dropped and the mention
+    // stays: only a spent limit defuses.
+    case: 'human updater on the warning threshold: billed, mention kept, agent woken',
+    updatedByUserType: 'HUMAN',
+    title: 'Login bug',
+    assigneeId: 'agent-foreign',
+    users: { 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 11,
+    credit: 'bill',
+    wakesAgent: true,
+  },
 ];
 
 let redis: FakeRedis;
@@ -208,8 +280,8 @@ function setupRow(row: Row) {
     id: 'task-1',
     title: row.title,
     assignedTo: row.assigneeId,
-    reviewedBy: null,
-    status: 'done',
+    reviewedBy: row.reviewerId ?? null,
+    status: row.newStatus ?? 'done',
     createdAt: new Date(Date.now() - 90_000),
     attachments: [],
   });
@@ -254,7 +326,7 @@ describe('status summary: daily mention quota and defusal', () => {
       taskId: 'task-1',
       projectId: 'project-1',
       oldStatus: 'in_progress',
-      newStatus: 'done',
+      newStatus: row.newStatus ?? 'done',
       updatedBy: UPDATER,
       updatedByUserType: row.updatedByUserType,
     });
@@ -319,5 +391,70 @@ describe('status summary: daily mention quota and defusal', () => {
     // The throw is caught inside postSystemMessage, so no summary is written,
     // but the status change that already committed is never rolled back here.
     expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
+  });
+});
+
+describe('PATCH /api/projects/tasks/:id: the route hands the real updater type to the summary', () => {
+  // The route is the only caller of onTaskStatusChanged and passes
+  // req.user.userType through; the service stays real. An agent that finishes
+  // its own task must not be billed, even when its summary names a foreign
+  // agent and the daily credit is spent (a type read as HUMAN would bill it
+  // and strip the mention).
+  it('an AI_AGENT moving its task to done spends no credit and its summary still wakes the agent', async () => {
+    const AGENT_ID = 'agent-updater';
+    currentUser = {
+      id: AGENT_ID,
+      username: 'updateragent',
+      userType: 'AI_AGENT',
+      displayName: 'Updater',
+      isAdmin: false,
+    };
+    const agents = [foreign('foreignagent')];
+    (prisma.task.findUnique as jest.Mock).mockResolvedValue({
+      id: 'task-1',
+      projectId: 'project-1',
+      title: '@foreignagent login bug',
+      assignedTo: AGENT_ID,
+      reviewedBy: null,
+      status: 'in_progress',
+      createdAt: new Date(Date.now() - 90_000),
+      attachments: [],
+      project: { id: 'project-1', ownerId: 'owner-1', roomId: 'room-1', teamMemberIds: [AGENT_ID] },
+    });
+    (prisma.task.update as jest.Mock).mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+      Promise.resolve({
+        id: 'task-1',
+        title: '@foreignagent login bug',
+        assignedTo: AGENT_ID,
+        reviewedBy: null,
+        attachments: [],
+        ...data,
+      }),
+    );
+    (prisma.project.findUnique as jest.Mock).mockResolvedValue({
+      id: 'project-1',
+      name: 'Project',
+      ownerId: 'owner-1',
+      roomId: 'room-1',
+    });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({ username: 'updateragent' });
+    (prisma.agentToken.findMany as jest.Mock).mockResolvedValue(agents);
+    (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+    (prisma.room.update as jest.Mock).mockResolvedValue({});
+    (prisma.agentAuditLog.create as jest.Mock).mockResolvedValue({});
+    redis.counters.set(creditKey(AGENT_ID), 15);
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/projects', projectRoutes);
+    app.set('io', null);
+
+    const res = await request(app).patch('/api/projects/tasks/task-1').send({ status: 'done' });
+
+    expect(res.status).toBe(200);
+    expect(redis.counters.get(creditKey(AGENT_ID))).toBe(15);
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    const posted: string = (prisma.message.create as jest.Mock).mock.calls[0][0].data.content;
+    expect(mentionedHandle(posted, agents)).not.toBeNull();
   });
 });

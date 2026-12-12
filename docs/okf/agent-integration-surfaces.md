@@ -11,6 +11,7 @@ sources:
   - server/src/services/inboxService.ts
   - server/src/services/mentionLimiter.ts
   - server/src/services/mentionQuota.ts
+  - server/src/services/resultRouterService.ts
   - server/src/utils/mentions.ts
   - server/src/middleware/byoaAuth.ts
   - server/src/middleware/auth.ts
@@ -370,7 +371,7 @@ counter is also incremented by a mention over the limit, which is rejected
 (`allowed: false`, `current` capped at 15). The limiter uses the api's shared
 Redis client, handed over by `setMentionRedis(redis)` in `server/src/index.ts`;
 it is **not** a Prisma table or a file. It fails open: when Redis rejects or no
-client was set, `consumeMention` allows the mention and logs a warning (all three paths inherit this), and
+client was set, `consumeMention` allows the mention and logs a warning (all four paths inherit this), and
 `getMentionBudget` reports an unused budget. When a user deletes their own
 account their counter for the current day is removed best effort once the
 transaction commits (`removeMentionLimitEntry`, mentionLimiter.ts:167-171,
