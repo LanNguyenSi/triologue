@@ -11,6 +11,7 @@ sources:
   - server/src/services/inboxService.ts
   - server/src/services/mentionLimiter.ts
   - server/src/services/mentionQuota.ts
+  - server/src/services/resultRouterService.ts
   - server/src/utils/mentions.ts
   - server/src/middleware/byoaAuth.ts
   - server/src/middleware/auth.ts
@@ -314,19 +315,28 @@ repo, not re-verified here).
 Two independent layers.
 
 **1. Per-human daily mention quota** (`mentionLimiter.ts` + the shared helper
-`applyMentionQuota` in `server/src/services/mentionQuota.ts`). The three
+`applyMentionQuota` in `server/src/services/mentionQuota.ts`). The four
 paths a human sends chat text through call the helper before they write the
 message, so a path that forgets it would bill nothing: the Socket.io
 `message:send` handler (socketService.ts:311-341#"applyMentionQuota("), `POST /api/batch/messages`
-(`server/src/routes/batch.ts:444-449#"applyMentionQuota("`, once per message) and the upload caption
-(`server/src/routes/upload.ts:124-129#"applyMentionQuota("`). One path with a human sender is not
-billed: the task status summary of `services/resultRouterService.ts` is
-posted with the human who changed the status as sender and can mention the
-reviewer agent; a guard in `message-content-writers.test.ts` lists it as
-`human sender, unbilled` so it stays visible. The plugin senders
+(`server/src/routes/batch.ts:444-449#"applyMentionQuota("`, once per message), the upload caption
+(`server/src/routes/upload.ts:124-129#"applyMentionQuota("`) and the task status summary of
+`services/resultRouterService.ts` (`server/src/services/resultRouterService.ts:194#"applyMentionQuota("`,
+posted with the human who changed the status as sender and a text that carries
+`@assignee`, `@reviewer` and the user-authored task title, so the gateway can
+wake a mentioned agent whatever the messageType). Unlike the other three, the
+summary is never refused at the limit: over it, it is still posted with every
+mention defused (the built handles lose their `@` and an `@` in the title can
+no longer be matched by `mentionsHandle`, so the gateway wakes no agent), and
+its warning threshold has no channel (postSystemMessage returns nothing to the
+sender and never emits `mention:warning`), so the warning is dropped; a Redis
+or quota-DB failure stays best effort inside the service's own try/catch and
+never affects the committed status change. A guard in
+`message-content-writers.test.ts` lists it as `quota-checked` alongside batch
+and upload. The plugin senders
 (`salesWorkbenchPlugin`, `moduleRuntimeService`) write as the gateway system
 user and fall back to the human only when that user row is missing. The helper bills only a `HUMAN` sender
-(the sender's `userType`; batch and upload pass `req.user.userType`). A message
+(the sender's `userType`; batch, upload and the status summary pass `req.user.userType`). A message
 consumes one credit iff it contains a
 *billable* mention of an active in-room agent. A mention is `@<handle>` for
 the agent's `mentionKey` or its `username`, read by `mentionsHandle`
@@ -361,7 +371,7 @@ counter is also incremented by a mention over the limit, which is rejected
 (`allowed: false`, `current` capped at 15). The limiter uses the api's shared
 Redis client, handed over by `setMentionRedis(redis)` in `server/src/index.ts`;
 it is **not** a Prisma table or a file. It fails open: when Redis rejects or no
-client was set, `consumeMention` allows the mention and logs a warning (all three paths inherit this), and
+client was set, `consumeMention` allows the mention and logs a warning (all four paths inherit this), and
 `getMentionBudget` reports an unused budget. When a user deletes their own
 account their counter for the current day is removed best effort once the
 transaction commits (`removeMentionLimitEntry`, mentionLimiter.ts:167-171,

@@ -2244,6 +2244,7 @@ async function updateTask(req: Request, res: Response) {
         oldStatus: task.status,
         newStatus: updated.status,
         updatedBy: userId,
+        updatedByUserType: req.user!.userType,
       });
 
       if (updated.status === "in_review" && updated.reviewedBy) {
