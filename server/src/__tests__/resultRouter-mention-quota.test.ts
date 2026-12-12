@@ -1,0 +1,323 @@
+/**
+ * Daily mention quota on the task status summary, driven through the real
+ * services/resultRouterService.onTaskStatusChanged (a new file: every existing
+ * suite mocks this service, so none reaches the real postSystemMessage path).
+ *
+ * The summary is posted with the human who changed the status as sender and
+ * carries @assignee, @reviewer and the user-authored task title, so the agent
+ * gateway can wake a mentioned agent regardless of messageType. postSystemMessage
+ * now bills that send through the shared helper applyMentionQuota before it
+ * writes. Only the outer boundary is asserted: the content prisma.message.create
+ * receives, whether the daily credit moved (the fake Redis counter), and whether
+ * mentionsHandle (the gateway's own rule, imported, never a copied regex) still
+ * finds an agent in the posted text. Own agents and quotaExempt agents are the
+ * helper's decision, not reimplemented here.
+ *
+ * The status change itself never depends on the quota: a Redis failure fails
+ * open inside the limiter, and any throw in postSystemMessage stays in its
+ * existing try/catch. Mutation-check intent: removing the applyMentionQuota
+ * call stops billing every billable row; removing the defuse lets an
+ * over-the-limit summary keep a waking mention; removing the senderUserType
+ * argument charges an agent sender as if it were human.
+ */
+
+jest.mock('../lib/prisma', () => ({
+  __esModule: true,
+  default: {
+    task: { findUnique: jest.fn() },
+    project: { findUnique: jest.fn() },
+    user: { findUnique: jest.fn() },
+    message: { create: jest.fn() },
+    room: { update: jest.fn() },
+    agentToken: { findMany: jest.fn() },
+  },
+}));
+
+jest.mock('../services/inboxService', () => ({
+  createInboxItems: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('../utils/logger', () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+
+import prisma from '../lib/prisma';
+import { onTaskStatusChanged } from '../services/resultRouterService';
+import { setMentionRedis, type MentionRedis } from '../services/mentionLimiter';
+import { mentionsHandle } from '../utils/mentions';
+import type { IoLike } from '../types/io';
+
+class FakeRedis implements MentionRedis {
+  counters = new Map<string, number>();
+  expireAt() {
+    return Promise.resolve(1);
+  }
+  incr(key: string) {
+    const next = (this.counters.get(key) ?? 0) + 1;
+    this.counters.set(key, next);
+    return Promise.resolve(next);
+  }
+  get(key: string) {
+    const v = this.counters.get(key);
+    return Promise.resolve(v === undefined ? null : String(v));
+  }
+  del(key: string) {
+    return Promise.resolve(this.counters.delete(key) ? 1 : 0);
+  }
+}
+
+const day = () => new Date().toISOString().split('T')[0];
+const creditKey = (userId: string) => `mention:budget:${userId}:${day()}`;
+const UPDATER = 'user-1';
+
+interface RoomAgent {
+  mentionKey: string;
+  createdById: string;
+  quotaExempt: boolean;
+  agentUser: { username: string };
+}
+
+const foreign = (username: string): RoomAgent => ({
+  mentionKey: `${username}-key`,
+  createdById: 'someone-else',
+  quotaExempt: false,
+  agentUser: { username },
+});
+
+// Handles the gateway could dispatch on for a room's agents: both the mention
+// key and the username, exactly what the helper scans.
+const roomHandles = (agents: RoomAgent[]): string[] =>
+  agents.flatMap((a) => [a.agentUser.username, a.mentionKey]);
+
+const mentionedHandle = (content: string, agents: RoomAgent[]): string | null =>
+  roomHandles(agents).find((h) => mentionsHandle(content, h)) ?? null;
+
+interface Row {
+  case: string;
+  updatedByUserType: string;
+  title: string;
+  assigneeId: string;
+  users: Record<string, string>;
+  agents: RoomAgent[];
+  usedBefore: number;
+  // Expected daily-credit movement for the updater: 'bill' = +1, 'none' = 0,
+  // 'inc' = still increments (a spent limit still increments but is refused).
+  credit: 'bill' | 'none' | 'inc';
+  // Whether the posted content still wakes a room agent via mentionsHandle.
+  wakesAgent: boolean;
+}
+
+const rows: Row[] = [
+  {
+    case: 'human updater, foreign agent assignee, under the limit: posted with mention and billed',
+    updatedByUserType: 'HUMAN',
+    title: 'Login bug',
+    assigneeId: 'agent-foreign',
+    users: { 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 0,
+    credit: 'bill',
+    wakesAgent: true,
+  },
+  {
+    case: 'human updater over the limit: posted defused, no agent woken',
+    updatedByUserType: 'HUMAN',
+    title: 'Login bug',
+    assigneeId: 'agent-foreign',
+    users: { 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 15,
+    credit: 'inc',
+    wakesAgent: false,
+  },
+  {
+    case: 'human updater, own agent assignee: no charge',
+    updatedByUserType: 'HUMAN',
+    title: 'Login bug',
+    assigneeId: 'agent-own',
+    users: { 'agent-own': 'ownagent' },
+    agents: [
+      {
+        mentionKey: 'ownagent-key',
+        createdById: UPDATER,
+        quotaExempt: false,
+        agentUser: { username: 'ownagent' },
+      },
+    ],
+    usedBefore: 0,
+    credit: 'none',
+    wakesAgent: true,
+  },
+  {
+    case: 'human updater, quotaExempt agent assignee: no charge',
+    updatedByUserType: 'HUMAN',
+    title: 'Login bug',
+    assigneeId: 'agent-exempt',
+    users: { 'agent-exempt': 'exemptagent' },
+    agents: [
+      {
+        mentionKey: 'exemptagent-key',
+        createdById: 'someone-else',
+        quotaExempt: true,
+        agentUser: { username: 'exemptagent' },
+      },
+    ],
+    usedBefore: 0,
+    credit: 'none',
+    wakesAgent: true,
+  },
+  {
+    case: 'agent updater (AI_AGENT): never billed',
+    updatedByUserType: 'AI_AGENT',
+    title: 'Login bug',
+    assigneeId: 'agent-foreign',
+    users: { 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 0,
+    credit: 'none',
+    wakesAgent: true,
+  },
+  {
+    case: 'human updater, no agent assignee but @agent in the title: billed',
+    updatedByUserType: 'HUMAN',
+    title: '@foreignagent login bug',
+    assigneeId: 'assignee-human',
+    users: { 'assignee-human': 'humanassignee' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 0,
+    credit: 'bill',
+    wakesAgent: true,
+  },
+  {
+    case: 'human updater over the limit, two @agents only in the title: posted defused, no agent woken',
+    updatedByUserType: 'HUMAN',
+    title: '@foreignagent and @otheragent login',
+    assigneeId: 'assignee-human',
+    users: { 'assignee-human': 'humanassignee' },
+    agents: [foreign('foreignagent'), foreign('otheragent')],
+    usedBefore: 15,
+    credit: 'inc',
+    wakesAgent: false,
+  },
+];
+
+let redis: FakeRedis;
+
+function setupRow(row: Row) {
+  (prisma.task.findUnique as jest.Mock).mockResolvedValue({
+    id: 'task-1',
+    title: row.title,
+    assignedTo: row.assigneeId,
+    reviewedBy: null,
+    status: 'done',
+    createdAt: new Date(Date.now() - 90_000),
+    attachments: [],
+  });
+  (prisma.project.findUnique as jest.Mock).mockResolvedValue({
+    id: 'project-1',
+    name: 'Project',
+    ownerId: 'owner-1',
+    roomId: 'room-1',
+  });
+  (prisma.user.findUnique as jest.Mock).mockImplementation(({ where }: { where: { id: string } }) =>
+    Promise.resolve(
+      row.users[where.id] ? { username: row.users[where.id], displayName: row.users[where.id] } : null,
+    ),
+  );
+  (prisma.agentToken.findMany as jest.Mock).mockResolvedValue(row.agents);
+  (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+  (prisma.room.update as jest.Mock).mockResolvedValue({});
+  redis.counters.set(creditKey(UPDATER), row.usedBefore);
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  delete process.env.MENTION_UNLIMITED_USER_IDS;
+  redis = new FakeRedis();
+  setMentionRedis(redis);
+});
+
+afterAll(() => {
+  delete process.env.MENTION_UNLIMITED_USER_IDS;
+  setMentionRedis(null);
+});
+
+describe('status summary: daily mention quota and defusal', () => {
+  it.each(rows)('$case', async (row) => {
+    setupRow(row);
+    const emit = jest.fn();
+    const to = jest.fn(() => ({ emit }));
+    const io: IoLike = { to };
+
+    await onTaskStatusChanged({
+      io,
+      taskId: 'task-1',
+      projectId: 'project-1',
+      oldStatus: 'in_progress',
+      newStatus: 'done',
+      updatedBy: UPDATER,
+      updatedByUserType: row.updatedByUserType,
+    });
+
+    // The summary is always posted, over the limit included.
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    const posted: string = (prisma.message.create as jest.Mock).mock.calls[0][0].data.content;
+    expect(to).toHaveBeenCalledWith('room-1');
+    expect(emit).toHaveBeenCalledWith('message:new', { id: 'msg-1' });
+
+    // Credit movement for the human updater.
+    const after = redis.counters.get(creditKey(UPDATER)) ?? 0;
+    if (row.credit === 'bill') expect(after).toBe(row.usedBefore + 1);
+    else if (row.credit === 'none') expect(after).toBe(row.usedBefore);
+    else expect(after).toBe(row.usedBefore + 1);
+
+    // Whether a room agent is still woken, judged by the gateway's own rule.
+    const woken = mentionedHandle(posted, row.agents);
+    if (row.wakesAgent) expect(woken).not.toBeNull();
+    else {
+      expect(woken).toBeNull();
+      expect(posted).not.toContain('@');
+    }
+  });
+
+  it('a Redis outage fails open: the summary is still posted with its mention', async () => {
+    const row = rows[0];
+    setupRow(row);
+    setMentionRedis(null); // no client: the limiter fails open and allows
+
+    await onTaskStatusChanged({
+      io: { to: () => ({ emit: jest.fn() }) },
+      taskId: 'task-1',
+      projectId: 'project-1',
+      oldStatus: 'in_progress',
+      newStatus: 'done',
+      updatedBy: UPDATER,
+      updatedByUserType: 'HUMAN',
+    });
+
+    expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
+    const posted: string = (prisma.message.create as jest.Mock).mock.calls[0][0].data.content;
+    expect(mentionedHandle(posted, row.agents)).not.toBeNull();
+  });
+
+  it('a quota DB failure stays best effort and never throws to the caller', async () => {
+    setupRow(rows[0]);
+    (prisma.agentToken.findMany as jest.Mock).mockRejectedValue(new Error('db down'));
+
+    await expect(
+      onTaskStatusChanged({
+        io: { to: () => ({ emit: jest.fn() }) },
+        taskId: 'task-1',
+        projectId: 'project-1',
+        oldStatus: 'in_progress',
+        newStatus: 'done',
+        updatedBy: UPDATER,
+        updatedByUserType: 'HUMAN',
+      }),
+    ).resolves.toBeUndefined();
+
+    // The throw is caught inside postSystemMessage, so no summary is written,
+    // but the status change that already committed is never rolled back here.
+    expect(prisma.message.create as jest.Mock).not.toHaveBeenCalled();
+  });
+});

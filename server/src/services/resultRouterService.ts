@@ -1,6 +1,7 @@
 import prisma from "../lib/prisma";
 import { logger } from "../utils/logger";
 import { createInboxItems, type InboxCreateInput } from "./inboxService";
+import { applyMentionQuota } from "./mentionQuota";
 import type { IoLike } from "../types/io";
 
 interface TaskRouterShape {
@@ -27,12 +28,14 @@ interface ResultRouterOptions {
   oldStatus: string;
   newStatus: string;
   updatedBy: string;
+  updatedByUserType: string;
 }
 
 export async function onTaskStatusChanged(
   options: ResultRouterOptions,
 ): Promise<void> {
-  const { io, taskId, projectId, oldStatus, newStatus, updatedBy } = options;
+  const { io, taskId, projectId, oldStatus, newStatus, updatedBy, updatedByUserType } =
+    options;
 
   try {
     const [task, project] = await Promise.all([
@@ -69,9 +72,9 @@ export async function onTaskStatusChanged(
     const assigneeName = assignee ? `@${assignee.username}` : task.assignedTo;
 
     if (newStatus === "in_review") {
-      await handleInReview({ io, task, project, assigneeName, updatedBy });
+      await handleInReview({ io, task, project, assigneeName, updatedBy, updatedByUserType });
     } else if (newStatus === "done") {
-      await handleDone({ io, task, project, assigneeName, updatedBy });
+      await handleDone({ io, task, project, assigneeName, updatedBy, updatedByUserType });
     }
   } catch (err) {
     logger.error("Result router error:", err);
@@ -107,8 +110,9 @@ async function handleInReview(ctx: {
   project: ProjectRouterShape;
   assigneeName: string;
   updatedBy: string;
+  updatedByUserType: string;
 }) {
-  const { io, task, project, assigneeName, updatedBy } = ctx;
+  const { io, task, project, assigneeName, updatedBy, updatedByUserType } = ctx;
 
   const attachmentLines =
     task.attachments.length > 0
@@ -133,7 +137,7 @@ async function handleInReview(ctx: {
     attachmentLines,
   });
 
-  await postSystemMessage(io, project.roomId!, content, updatedBy);
+  await postSystemMessage(io, project.roomId!, content, updatedBy, updatedByUserType);
 
   if (task.reviewedBy) {
     await safeCreateInboxItems({
@@ -156,14 +160,15 @@ async function handleDone(ctx: {
   project: ProjectRouterShape;
   assigneeName: string;
   updatedBy: string;
+  updatedByUserType: string;
 }) {
-  const { io, task, project, assigneeName, updatedBy } = ctx;
+  const { io, task, project, assigneeName, updatedBy, updatedByUserType } = ctx;
 
   const durationMs = Date.now() - new Date(task.createdAt).getTime();
   const duration = formatDuration(durationMs);
 
   const content = `Task "${task.title}" abgeschlossen.\nBearbeitet von: ${assigneeName} | Dauer: ${duration}`;
-  await postSystemMessage(io, project.roomId!, content, updatedBy);
+  await postSystemMessage(io, project.roomId!, content, updatedBy, updatedByUserType);
 
   await safeCreateInboxItems({
     recipientIds: [project.ownerId],
@@ -183,11 +188,26 @@ async function postSystemMessage(
   roomId: string,
   content: string,
   senderId: string,
+  senderUserType: string,
 ): Promise<void> {
   try {
+    const quota = await applyMentionQuota(prisma, {
+      senderId,
+      senderUserType,
+      roomId,
+      content,
+    });
+    // Over the daily limit the summary is still posted, but with every mention
+    // defused so the gateway wakes no agent and no further credit is spent: the
+    // handles the server built lose their "@" and any "@" a user put in the task
+    // title can no longer be read as a handle by mentionsHandle. The warning
+    // threshold has no channel here: this posts as the system, returns nothing
+    // to the sender and never emits "mention:warning", so it is dropped.
+    const body = quota.allowed ? content : defuseMentions(content);
+
     const message = await prisma.message.create({
       data: {
-        content,
+        content: body,
         senderId,
         roomId,
         messageType: "SYSTEM",
@@ -219,6 +239,19 @@ async function postSystemMessage(
   } catch (err) {
     logger.error("Failed to post system message:", err);
   }
+}
+
+/**
+ * Renders every mention in a system message ineffective by dropping each "@".
+ * The handles this service builds (@assignee, @reviewer) then show without
+ * their "@", and an "@" a user wrote into the task title can no longer be read
+ * as a handle by mentionsHandle, the rule the agent gateway dispatches on.
+ * Used when the sender's daily mention quota is spent but the status summary
+ * must still be posted (best effort: the status change itself never depends on
+ * it). Removing "@" cannot create a mention, so no agent is ever woken.
+ */
+function defuseMentions(content: string): string {
+  return content.replace(/@/g, "");
 }
 
 async function safeCreateInboxItems(input: InboxCreateInput): Promise<void> {

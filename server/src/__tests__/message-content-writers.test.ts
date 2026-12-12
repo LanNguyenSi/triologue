@@ -152,15 +152,15 @@ type QuotaClassification =
   | 'system sender'
   | 'human sender, unbilled';
 
-// A human can reach the first three files. The agent and system emitters write
-// as an agent or as the system, never as a human, so the human-only quota does
-// not apply to them. Two exceptions to read with care:
+// A human can reach the four quota-checked files (the Socket.io message:send
+// handler, batch, upload and the task status summary of resultRouterService);
+// each calls applyMentionQuota before it writes, so a path that forgot it would
+// bill nothing. The agent and system emitters write as an agent or as the
+// system, never as a human, so the human-only quota does not apply to them.
+// One exception to read with care:
 // - salesWorkbenchPlugin and moduleRuntimeService write as the gateway system
 //   user, but fall back to the human (releasedBy, startedBy) when that user
 //   row is missing, so "system sender" holds only while the row exists.
-// - resultRouterService writes the task status summary with the human who
-//   changed the status as sender. That path is not billed (an open gap, kept
-//   visible here instead of being labelled as a system sender).
 const EXPECTED_EMITTERS: Record<string, QuotaClassification> = {
   'connectors/proxy.ts': 'agent sender',
   'plugins/builtin/salesWorkbenchPlugin.ts': 'system sender',
@@ -168,7 +168,7 @@ const EXPECTED_EMITTERS: Record<string, QuotaClassification> = {
   'routes/agents.ts': 'agent sender',
   'routes/batch.ts': 'quota-checked',
   'routes/upload.ts': 'quota-checked',
-  'services/resultRouterService.ts': 'human sender, unbilled',
+  'services/resultRouterService.ts': 'quota-checked',
   'services/socketService.ts': 'quota-checked',
 };
 
@@ -177,6 +177,7 @@ const EXPECTED_EMITTERS: Record<string, QuotaClassification> = {
 const EXPECTED_EMIT_COUNT: Record<string, number> = {
   'routes/batch.ts': 1,
   'routes/upload.ts': 1,
+  'services/resultRouterService.ts': 1,
   'services/socketService.ts': 1,
 };
 
