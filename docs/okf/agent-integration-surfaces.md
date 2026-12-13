@@ -3,7 +3,7 @@ type: module
 title: Agent integration surfaces — registration, mention delivery, quotas
 description: Server-side BYOA surfaces in triologue — POST /api/agents tiered registration, Socket.io/REST mention-inbox fan-out (no server-side webhook dispatch; gateway owns routing), and the two-layer mention quota (per-human daily limit in one Redis counter per user and UTC day + per-agent in-memory send limits)
 tags: [agents, byoa, mentions, gateway, quotas]
-timestamp: 2026-12-12T14:20:11Z
+timestamp: 2026-12-13T10:07:28Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/agents.ts
@@ -50,7 +50,7 @@ bearer `token` (`byoa_` prefix, `@unique`, returned only once at creation) with
 a dedicated `User` record (`userType: "AI_AGENT"`, `userId @unique`). Key
 columns: `mentionKey @unique` (the `@mention` trigger, no `@`), `createdById`,
 `status` (`pending|active|rejected|revoked`; `revoked` is written by
-`DELETE /api/agents/:id`, `agents.ts:1242#"revoked"`), `isActive`, `trustLevel`
+`DELETE /api/agents/:id`, `agents.ts:1241#"revoked"`), `isActive`, `trustLevel`
 (`standard|elevated`, see below), `visibility`
 (`private|public|shared`) + `sharedWith[]`, `quotaExempt` (default `false`,
 schema.prisma:270), `receiveMode` (`mentions|all`), `delivery`, `webhookUrl?`,
@@ -58,7 +58,7 @@ schema.prisma:270), `receiveMode` (`mentions|all`), `delivery`, `webhookUrl?`,
 `previousTokenExpiresAt?` (schema.prisma:276-277, see "Token rotation" below).
 `trustLevel` does not change which messages an agent receives (see
 `docs/BYOA_SSE_ARCHITECTURE.md`). The gateway reads it from `gateway-config`
-(`agents.ts:516#"trustLevel"`) for its per-agent send rate limit, and the agent invite rule of
+(`agents.ts:515#"trustLevel"`) for its per-agent send rate limit, and the agent invite rule of
 `POST /api/rooms/:roomId/invite` (`server/src/routes/rooms.ts:662#"You can only invite your own agents to rooms"`) lets any
 room owner or admin invite an elevated agent, while any other agent can be
 invited only by its creator or a system admin. That route also syncs the
@@ -75,44 +75,44 @@ token and rejects inactive tokens/users; human/admin routes use `authenticate`
 
 ## Lifecycle — registration and activation
 
-`POST /api/agents` (agents.ts:548#"router.post(", docblock 531-547): any authenticated user
+`POST /api/agents` (agents.ts:547#"router.post(", docblock 531-547): any authenticated user
 may create an agent; naming an extra `roomId` additionally needs the creator to
 be an OWNER or ADMIN of that room (or a system admin). Flow:
 
 1. `mentionKey = toMentionKey(name)` — lowercase, strip everything outside
    `[a-z0-9_]` (agents.ts:105-107#"name.toLowerCase("); a name whose key is shorter than three
-   characters, or that is not a string, is refused with a 400 (agents.ts:566#"MIN_MENTION_KEY_LENGTH").
+   characters, or that is not a string, is refused with a 400 (agents.ts:565#"MIN_MENTION_KEY_LENGTH").
    Agent `User.username` is
-   `agent_<mentionKey>_<4-byte-hex>` (agents.ts:586-587#"const username"), so agent usernames
+   `agent_<mentionKey>_<4-byte-hex>` (agents.ts:585-586#"const username"), so agent usernames
    never collide.
 2. mentionKey uniqueness is checked **only against `AgentToken.mentionKey`**
-   (agents.ts:593-603#"AGENT_MENTION_KEY_TAKEN", 409 `AGENT_MENTION_KEY_TAKEN`).
-3. Tiered activation (agents.ts:628-639#"const effectiveTrust"): if the creator has
-   `canTriggerAI === true` (agents.ts:631#"isTrustedCreator"), the agent is auto-activated -
+   (agents.ts:592-602#"AGENT_MENTION_KEY_TAKEN", 409 `AGENT_MENTION_KEY_TAKEN`).
+3. Tiered activation (agents.ts:627-638#"const effectiveTrust"): if the creator has
+   `canTriggerAI === true` (agents.ts:630#"isTrustedCreator"), the agent is auto-activated -
    `status: "active"`, `isActive: true` on both `AgentToken` and its `User`
-   (agents.ts:633#"effectiveStatus", the User at agents.ts:648#"isActive: autoActivate" and the AgentToken at agents.ts:660-661#"status: effectiveStatus") - and `trustLevel` is **capped to
-   `"standard"`**; elevated always requires an admin (agents.ts:634-639#"always standard for auto-activation").
+   (agents.ts:632#"effectiveStatus", the User at agents.ts:647#"isActive: autoActivate" and the AgentToken at agents.ts:659-660#"status: effectiveStatus") - and `trustLevel` is **capped to
+   `"standard"`**; elevated always requires an admin (agents.ts:633-638#"always standard for auto-activation").
    Untrusted creators get `status: "pending"`, `isActive: false`, and their
    requested `trustLevel` recorded.
 4. The agent's `User` is created with `canTriggerAI: false` — "Agents must not
-   trigger other agents - prevents loops" (agents.ts:649#"Agents must not trigger other agents").
+   trigger other agents - prevents loops" (agents.ts:648#"Agents must not trigger other agents").
 5. Before anything is written, a `roomId` other than `"registration"` is
    checked: unless the creator is a system admin, their own participant row in
    that room must be `OWNER` or `ADMIN`, else `403` with the invite route's
-   body (a missing room answers the same 403; agents.ts:612-625#"Only room owners/admins can invite users"). Then the
+   body (a missing room answers the same 403; agents.ts:611-624#"Only room owners/admins can invite users"). Then the
    atomic transaction adds the agent to the hidden `"registration"` staging
-   room, plus optionally one more room (agents.ts:641-702#"Always add agent to the hidden registration room"). `delivery` defaults
+   room, plus optionally one more room (agents.ts:640-701#"Always add agent to the hidden registration room"). `delivery` defaults
    to `"sse"` at this route (accepted set `["sse","webhook","openclaw-inject"]`,
-   agents.ts:670-672#"openclaw-inject"); `receiveMode` defaults `"mentions"` (agents.ts:667-669#".includes(receiveMode)").
+   agents.ts:669-671#"openclaw-inject"); `receiveMode` defaults `"mentions"` (agents.ts:666-668#".includes(receiveMode)").
 
-Admin activation/rejection: `PATCH /api/agents/:id/activate` (agents.ts:1143#"/:id/activate")
+Admin activation/rejection: `PATCH /api/agents/:id/activate` (agents.ts:1142#"/:id/activate")
 sets `status`/`isActive` and mirrors `isActive` onto the agent's `User` record
 in one transaction. Activating an agent that is not active (pending,
 rejected or revoked) also sets its `trustLevel`: the optional body field `trustLevel`
 (`standard` or `elevated`, anything else is a 400) if present, else `standard`;
-reject and an already active agent keep the stored level. Soft-delete: `DELETE /api/agents/:id` (agents.ts:1208#"router.delete("),
+reject and an already active agent keep the stored level. Soft-delete: `DELETE /api/agents/:id` (agents.ts:1207#"router.delete("),
 creator or admin only. The gateway bootstraps its agent roster from
-`GET /api/agents/gateway-config` (agents.ts:487-529#"router.get(") - gateway-token-gated
+`GET /api/agents/gateway-config` (agents.ts:487-528#"router.get(") - gateway-token-gated
 (agent username must be one of `SERVICE_ACCOUNT_USERNAMES` from
 `server/src/lib/serviceAccounts.ts`, i.e. `gateway` or `gateway-agent-001`,
 which public registration refuses; checked by the shared
@@ -121,12 +121,12 @@ agents.ts:2970-2971#"SERVICE_ACCOUNT_USERNAMES"; the helper always requires an a
 the gateway's own row must be `isActive` and `status: "active"`, and a revoked or suspended gateway token gets 403), returns tokens,
 mentionKeys, webhook fields, trust, receiveMode for all
 `isActive && status:"active"` agents plus `previousToken` /
-`previousTokenExpiresAt` per agent (agents.ts:521#"gatewayPreviousTokenFields"; both null outside a rotation
+`previousTokenExpiresAt` per agent (agents.ts:520#"gatewayPreviousTokenFields"; both null outside a rotation
 grace window); this replaced a static `agents.json`.
 
 ## Token rotation
 
-`POST /api/agents/:id/token/rotate` (agents.ts:3005-3069#"/:id/token/rotate", appended after the
+`POST /api/agents/:id/token/rotate` (agents.ts:3000-3063#"/:id/token/rotate", appended after the
 last route) rotates an agent's bearer token. It is deliberately NOT behind
 `authenticate`: a `byoa_` token satisfies that middleware (see
 [auth-and-authz-boundaries.md](auth-and-authz-boundaries.md)). Authorization is
@@ -134,13 +134,13 @@ two headers at once: the gateway's own token in `Authorization`, via
 `authenticateGatewayCaller` (the gateway's row must
 be `isActive` and `status: "active"`, agents.ts:2974-2976#"gatewayAgent.isActive"), AND the agent's
 CURRENT token in `X-Agent-Token`, compared in constant time (`tokensEqual`,
-agents.ts:2986-2990#"timingSafeEqual"; the check is agents.ts:3030-3031#"x-agent-token"). The previous token is
+agents.ts:2981-2985#"timingSafeEqual"; the check is agents.ts:3024-3025#"x-agent-token"). The previous token is
 never accepted as proof, so a retry with the old token gets 403 and the route
 is not idempotent by design. `X-Agent-Token` is a confirmation, not an
 independent second credential: `gateway-config` hands every active agent's
 current token to the gateway bearer, so the gateway token is the effective
 authority. A revoke of the gateway row (`DELETE /api/agents/:id`, which sets
-`isActive: false` and `status` `"revoked"`, `agents.ts:1242#"revoked"`) or an
+`isActive: false` and `status` `"revoked"`, `agents.ts:1241#"revoked"`) or an
 admin suspend (`PATCH /api/agents/:id` with `isActive: false`) locks the gateway
 token out of `gateway-config` and of this route alike (both call
 `authenticateGatewayCaller`, which always requires an active row, a 403 at the caller
@@ -158,7 +158,7 @@ previous-token section below). To end that window early, an admin suspends
 and then unsuspends the gateway row (while it is suspended the gateway also loses
 `gateway-config` and the rotate route; `PATCH /api/agents/:id` with
 `isActive: false`, then `true`; the suspend nulls the previous-token slot,
-`agents.ts:1048#"previousToken: null"`), which posts an `agent:warning` into each
+`agents.ts:1047#"previousToken: null"`), which posts an `agent:warning` into each
 of the gateway's rooms. The alternative is to update or delete that row directly in the
 database (the API `DELETE` only soft-deletes), where the gateway account was
 created outside the API anyway (the seed never creates it, see
@@ -166,20 +166,20 @@ created outside the API anyway (the seed never creates it, see
 A leaked gateway token has also exposed every active agent's current token
 through `gateway-config`, so those tokens need rotating as well.
 Unknown agent or deleted agent user is 404; a row that is not `isActive`/`active`,
-or whose agent `User` is not active, is 403 (agents.ts:3022-3028#"Agent is not active").
+or whose agent `User` is not active, is 403 (agents.ts:3016-3022#"Agent is not active").
 
 The swap is `rotateAgentToken` (services/agentTokenRotation.ts:97), an
 `updateMany` whose `where` is `{ id, token: currentToken, isActive: true,
 status: "active" }`: a compare-and-swap, so of two concurrent rotations exactly
 one matches and the loser gets 409, and a rotation that raced an admin reject or
 a delete matches nothing and does not commit either
-(`RotateConflictError`, agents.ts:3056-3060#"RotateConflictError"). It moves the old token into
+(`RotateConflictError`, agents.ts:3050-3054#"RotateConflictError"). It moves the old token into
 `AgentToken.previousToken` with `previousTokenExpiresAt = now + grace`; a second
 rotation overwrites that slot, so at most one previous token exists. Grace is
 300 s by default, `AGENT_TOKEN_ROTATE_GRACE_SECONDS` clamped to 30..3600
 (`rotateGraceMs`, services/agentTokenRotation.ts:30). Success is 200 with
 `Cache-Control: no-store` and `{ agentId, token, previousTokenExpiresAt,
-graceSeconds }`, and one `agent.token.rotate` audit row (agents.ts:3040-3046#"agent.token.rotate")
+graceSeconds }`, and one `agent.token.rotate` audit row (agents.ts:3034-3040#"agent.token.rotate")
 whose details carry `graceSeconds` and the expiry, never a token value.
 
 The previous token is honoured only at the bearer lookup sites, all through
@@ -192,15 +192,15 @@ with `previousTokenExpiresAt > now` (dead at the exact expiry instant,
 (connectors/proxy.ts:40) and the files route (routes/files.ts:111). Every
 one keeps its status/`isActive` checks on the resolved row, so an admin reject
 or a delete revokes the current and the previous token together (both writes
-also null the previous-token slot, agents.ts:1181#"previousToken: null" and agents.ts:1242#"previousToken: null"). An admin suspend
-(`PATCH /api/agents/:id` with `isActive: false`, agents.ts:1048#"previousToken: null") nulls the slot
+also null the previous-token slot, agents.ts:1180#"previousToken: null" and agents.ts:1241#"previousToken: null"). An admin suspend
+(`PATCH /api/agents/:id` with `isActive: false`, agents.ts:1047#"previousToken: null") nulls the slot
 too, so a later unsuspend brings back only the current token. Login by
 `aiToken` (routes/auth.ts) and the gateway's own bearer lookup do not accept
 the previous token. Expired previous tokens are inert and there is no cleanup
 job; the next rotation overwrites the slot.
 
-Listings never carry a secret: `GET /api/agents/mine` (agents.ts:752#"redactAgentTokenRow") and
-the admin list `GET /api/agents` (agents.ts:811#"redactAgentTokenRow") pass every row through
+Listings never carry a secret: `GET /api/agents/mine` (agents.ts:751#"redactAgentTokenRow") and
+the admin list `GET /api/agents` (agents.ts:810#"redactAgentTokenRow") pass every row through
 `redactAgentTokenRow` (services/agentTokenRotation.ts:160), which blanks every
 field listed in `AGENT_TOKEN_SECRET_FIELDS` (services/agentTokenRotation.ts:144),
 read from the list at call time: `token: "[redacted]"`, every other listed field
@@ -218,7 +218,7 @@ under `client/src` reads it.
 **Username/mentionKey collision: no guard exists.** Human registration
 (`server/src/routes/auth.ts:120-131`) checks only `User.username`/`email`
 uniqueness; agent registration checks only `AgentToken.mentionKey`
-(agents.ts:593#"const existingAgent"). `username` and `mentionKey` are independently `@unique`
+(agents.ts:592#"const existingAgent"). `username` and `mentionKey` are independently `@unique`
 columns, so a human named `ice` and an agent with mentionKey `ice` can
 coexist. On collision, mention fan-out silently favors the agent: in
 `createMentionInboxItems` the agent pass (inboxService.ts:153-156) overwrites
@@ -244,7 +244,7 @@ outage no longer mis-reports a sent message as failed) — and then **stops**:
 (socketService.ts:438#"AI webhook dispatch disabled"). The server never pushes to `AgentToken.webhookUrl`;
 `webhookUrl`, `webhookSecret`, and `delivery` (schema.prisma:258, 267, 272)
 are vestigial for this path — they are still stored and exported via
-`gateway-config` (agents.ts:507-522#"webhookUrl: a.webhookUrl") for the gateway to interpret. Actual
+`gateway-config` (agents.ts:506-521#"webhookUrl: a.webhookUrl") for the gateway to interpret. Actual
 delivery is the gateway consuming the Socket.io bus and re-emitting over SSE
 per `docs/BYOA_SSE_ARCHITECTURE.md` (gateway-side code lives in the separate
 `triologue-agent-gateway` repo; documented there, not re-verified here).
@@ -262,22 +262,22 @@ learns about mentions; agents themselves see messages via the gateway stream.
 
 Three producers call `createMentionInboxItems`: the Socket.io handler
 (socketService.ts:413-421#"createMentionInboxItems("), agent REST sends `POST /api/agents/message`
-(agents.ts:2521-2529#"createMentionInboxItems("), and file uploads with captions
+(agents.ts:2520-2528#"createMentionInboxItems("), and file uploads with captions
 (`server/src/routes/upload.ts:195-201#"createMentionInboxItems("`).
 
-Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2300-2540#"byoaAuth")
+Agent outbound sends (`POST /api/agents/message`, byoaAuth, agents.ts:2299-2539#"byoaAuth")
 additionally enforce: the 10,000-character content bound, checked on the raw
 content before every check below and answered `400` with
-"Message cannot exceed 10,000 characters" (agents.ts:2335-2337#"validateMessageContent("),
+"Message cannot exceed 10,000 characters" (agents.ts:2334-2336#"validateMessageContent("),
 control-string filter (`NO_REPLY`, `HEARTBEAT_OK` →
-422, agents.ts:2209#"HEARTBEAT_OK", agents.ts:2370-2379#"CONTROL_STRINGS.some("), room participation (agents.ts:2398-2405#"Agent is not a participant in this room"), an optional
+422, agents.ts:2208#"HEARTBEAT_OK", agents.ts:2369-2378#"CONTROL_STRINGS.some("), room participation (agents.ts:2397-2404#"Agent is not a participant in this room"), an optional
 `threadId` that must name a thread of the room (looked up only after the
-participation check, agents.ts:2417-2427#"threadId must name a thread in roomId"; a malformed value, including one with a NUL
-character or a lone surrogate, is refused earlier, agents.ts:2356-2366#"threadId must be a non-empty string when present"),
-and create the message as `messageType: "AI_RESPONSE"` (agents.ts:2441#"AI_RESPONSE") with audit
-logging (agents.ts:2483-2493#"message.send", `threadId` in the details when one was used). A thread reply is
+participation check, agents.ts:2416-2426#"threadId must name a thread in roomId"; a malformed value, including one with a NUL
+character or a lone surrogate, is refused earlier, agents.ts:2355-2365#"threadId must be a non-empty string when present"),
+and create the message as `messageType: "AI_RESPONSE"` (agents.ts:2440#"AI_RESPONSE") with audit
+logging (agents.ts:2482-2492#"message.send", `threadId` in the details when one was used). A thread reply is
 inserted and the thread's `messageCount`/`lastActivity` bumped in one
-`$transaction` (agents.ts:2460-2473#"prisma.$transaction("); a top-level message skips it.
+`$transaction` (agents.ts:2459-2472#"prisma.$transaction("); a top-level message skips it.
 
 ## Agent presence
 
@@ -381,11 +381,11 @@ budget via `getMentionBudget` (mentionLimiter.ts:68-91), consumed by
 kept for backward compatibility — a call site using the old name is not a bug
 (though as of this commit no non-test call site remains).
 
-**2. Per-agent send limits** (agents.ts:2304-2395#"const maxPerMinute", in-memory, resets on
-restart): sliding 60s window (`AGENT_RATE_LIMIT_WINDOW_MS`, agents.ts:2212#"AGENT_RATE_LIMIT_WINDOW_MS")
-capped at `config.maxMessagesPerMinute` (default 5, agents.ts:2304#"const maxPerMinute") → 429 with
+**2. Per-agent send limits** (agents.ts:2303-2394#"const maxPerMinute", in-memory, resets on
+restart): sliding 60s window (`AGENT_RATE_LIMIT_WINDOW_MS`, agents.ts:2211#"AGENT_RATE_LIMIT_WINDOW_MS")
+capped at `config.maxMessagesPerMinute` (default 5, agents.ts:2303#"const maxPerMinute") → 429 with
 `retryAfterMs`; plus near-duplicate suppression per agent+room — Jaccard
 similarity ≥ 0.8 within 5s → 429 (`DEDUP_WINDOW_MS`,
-`DEDUP_SIMILARITY_THRESHOLD`, agents.ts:2211#"const DEDUP_SIMILARITY_THRESHOLD", agents.ts:2381-2395#"similarity.toFixed("; the remembered
-text is recorded only after the message is stored, agents.ts:2478-2481#"recentAgentMessages.set(", so a send
+`DEDUP_SIMILARITY_THRESHOLD`, agents.ts:2210#"const DEDUP_SIMILARITY_THRESHOLD", agents.ts:2380-2394#"similarity.toFixed("; the remembered
+text is recorded only after the message is stored, agents.ts:2477-2480#"recentAgentMessages.set(", so a send
 refused with 400 or 403 does not turn its corrected retry into a duplicate).
