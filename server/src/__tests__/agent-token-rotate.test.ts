@@ -679,11 +679,11 @@ describeOrSkip('POST /api/agents/:id/token/rotate (DB)', () => {
     // active agent's current token to the gateway bearer, so a leaked, revoked
     // gateway token may not keep reading them.
     it.each([
-      ['active', { isActive: true, status: 'active' }, 200],
-      ['suspended (isActive false)', { isActive: false, status: 'active' }, 403],
-      ['revoked (status revoked)', { isActive: false, status: 'revoked' }, 403],
-      ['revoked with isActive still true', { isActive: true, status: 'revoked' }, 403],
-    ])('gateway-config with a gateway row that is %s answers %d', async (_label, state, expected) => {
+      { label: 'active', state: { isActive: true, status: 'active' }, expected: 200 },
+      { label: 'suspended (isActive false)', state: { isActive: false, status: 'active' }, expected: 403 },
+      { label: 'revoked (status revoked)', state: { isActive: false, status: 'revoked' }, expected: 403 },
+      { label: 'revoked with isActive still true', state: { isActive: true, status: 'revoked' }, expected: 403 },
+    ])('gateway-config with a gateway row that is $label answers $expected', async ({ state, expected }) => {
       await prisma.agentToken.update({ where: { id: gateway.id }, data: state });
       try {
         const res = await request(app).get('/api/agents/gateway-config').set('Authorization', bearer(gateway.token));

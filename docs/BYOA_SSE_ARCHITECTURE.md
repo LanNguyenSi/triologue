@@ -205,7 +205,7 @@ The SSE stream itself is not rate-limited; only outbound REST sends are.
 
 Triologue owns the bearer tokens, so rotation lives in the Triologue server, in the `AgentToken` row, and survives gateway restarts. Route: `POST /api/agents/:id/token/rotate` (`:id` is the `AgentToken` id). It is not behind `authenticate`; it needs two headers at once:
 
-- `Authorization: Bearer byoa_<gateway token>`: the token of the `gateway` / `gateway-agent-001` user, whose own row must be active (unlike `GET /api/agents/gateway-config`, which does not check that).
+- `Authorization: Bearer byoa_<gateway token>`: the token of the `gateway` / `gateway-agent-001` user, whose own row must be active (`isActive` with status `active`); `GET /api/agents/gateway-config` applies the same check, so a revoked or suspended gateway token is rejected on both routes.
 - `X-Agent-Token: <the agent's CURRENT token>`: proof that the caller holds the secret being replaced. The previous token, even while its grace window is open, is not accepted as proof.
 
 The second header is a confirmation that the caller holds the secret being replaced, not an independent second credential. `GET /api/agents/gateway-config` hands every active agent's current token to the gateway bearer, so whoever holds the gateway token can read each agent's current token and rotate any agent: the gateway token is the effective authority. A compromised gateway token is not recoverable by rotating agent tokens; recovery is to revoke and re-mint the gateway token (and the agent tokens it could read).
