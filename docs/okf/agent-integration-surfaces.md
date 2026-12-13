@@ -75,7 +75,7 @@ token and rejects inactive tokens/users; human/admin routes use `authenticate`
 
 ## Lifecycle — registration and activation
 
-`POST /api/agents` (agents.ts:547#"router.post(", docblock 531-547): any authenticated user
+`POST /api/agents` (agents.ts:547#"router.post(", docblock 530-546): any authenticated user
 may create an agent; naming an extra `roomId` additionally needs the creator to
 be an OWNER or ADMIN of that room (or a system admin). Flow:
 
