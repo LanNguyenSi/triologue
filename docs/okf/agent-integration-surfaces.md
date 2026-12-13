@@ -117,8 +117,8 @@ creator or admin only. The gateway bootstraps its agent roster from
 `server/src/lib/serviceAccounts.ts`, i.e. `gateway` or `gateway-agent-001`,
 which public registration refuses; checked by the shared
 helper `authenticateGatewayCaller`, agents.ts:2958-2983#"async function authenticateGatewayCaller", username check
-agents.ts:2970-2973#"SERVICE_ACCOUNT_USERNAMES"; gateway-config calls it with `requireActive: false`, so
-the gateway's own row is not checked for `isActive`), returns tokens,
+agents.ts:2970-2973#"SERVICE_ACCOUNT_USERNAMES"; gateway-config calls it with `requireActive: true`, so
+the gateway's own row must be `isActive` and `status: "active"`, and a revoked or suspended gateway token gets 403), returns tokens,
 mentionKeys, webhook fields, trust, receiveMode for all
 `isActive && status:"active"` agents plus `previousToken` /
 `previousTokenExpiresAt` per agent (agents.ts:521#"gatewayPreviousTokenFields"; both null outside a rotation
@@ -139,19 +139,16 @@ never accepted as proof, so a retry with the old token gets 403 and the route
 is not idempotent by design. `X-Agent-Token` is a confirmation, not an
 independent second credential: `gateway-config` hands every active agent's
 current token to the gateway bearer, so the gateway token is the effective
-authority. Recovery for a compromised gateway token is not a revoke:
-`gateway-config` calls `authenticateGatewayCaller` with `requireActive: false`
-and matches the gateway row by `token` value alone, so an API revoke
-(`DELETE /api/agents/:id`, which sets `isActive: false` and `status`
-`"revoked"`, `agents.ts:1242#"revoked"`) or an admin suspend
-(`PATCH /api/agents/:id` with `isActive: false`) leaves the leaked bearer
-working at `gateway-config`. What locks it out is changing the row's `token`
-value or deleting the row. The route that exists today: rotate the gateway's
-own row through this same route (`:id` = the gateway agentToken id, the
-current gateway token in both `Authorization` and `X-Agent-Token`). Rotate
-before any revoke or suspend: the caller side needs the gateway row active
-too (`requireActive: true`), so a revoked, suspended or deleted row can no
-longer rotate itself (403 at the caller check). At the swap the leaked value
+authority. A revoke of the gateway row (`DELETE /api/agents/:id`, which sets
+`isActive: false` and `status` `"revoked"`, `agents.ts:1242#"revoked"`) or an
+admin suspend (`PATCH /api/agents/:id` with `isActive: false`) locks the gateway
+token out of `gateway-config` and of this route alike (both call
+`authenticateGatewayCaller` with `requireActive: true`, a 403 at the caller
+check). A leaked gateway token can still be cut at once by changing the row's
+`token` value or deleting the row. Rotating the gateway's own row through this same
+route (`:id` = the gateway agentToken id, the current gateway token in both
+`Authorization` and `X-Agent-Token`) must come before a revoke or suspend,
+because a revoked, suspended or deleted row can no longer rotate itself. At the swap the leaked value
 stops working at `gateway-config` and at this route, because
 `authenticateGatewayCaller` never honours `previousToken`; it stays a valid
 bearer for the grace window everywhere `findAgentTokenByRawToken` is used (the
