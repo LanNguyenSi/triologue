@@ -489,7 +489,6 @@ router.get("/gateway-config", async (req, res) => {
     // Verify this is the gateway's own token (only the gateway user)
     const gatewayCaller = await authenticateGatewayCaller(
       req.headers.authorization ?? "",
-      { requireActive: false },
     );
     if (!gatewayCaller.ok) {
       return res.status(gatewayCaller.status).json({ error: gatewayCaller.error });
@@ -2951,13 +2950,12 @@ router.post("/mcp/call", byoaAuth, async (req, res) => {
 /**
  * Gateway-caller check shared by GET /gateway-config and the token rotate
  * route: the bearer must be the token of a service-account user (a username
- * in SERVICE_ACCOUNT_USERNAMES, lib/serviceAccounts.ts). `requireActive` additionally demands that the gateway's own token row
- * is isActive and status "active" (the rotate route sets it, gateway-config
- * keeps its historical behaviour of not checking).
+ * in SERVICE_ACCOUNT_USERNAMES, lib/serviceAccounts.ts). The gateway's own token row must also
+ * be isActive and status "active", so a revoke or suspend of the gateway's row
+ * locks its token out of both routes.
  */
 async function authenticateGatewayCaller(
   authHeader: string,
-  opts: { requireActive: boolean },
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   if (!authHeader.startsWith("Bearer byoa_")) {
     return { ok: false, status: 401, error: "Gateway bearer token required" };
@@ -2973,10 +2971,7 @@ async function authenticateGatewayCaller(
   ) {
     return { ok: false, status: 403, error: "Gateway token required" };
   }
-  if (
-    opts.requireActive &&
-    (!gatewayAgent.isActive || gatewayAgent.status !== "active")
-  ) {
+  if (!gatewayAgent.isActive || gatewayAgent.status !== "active") {
     return { ok: false, status: 403, error: "Gateway token required" };
   }
   return { ok: true };
@@ -2998,15 +2993,14 @@ function tokensEqual(provided: string, expected: string): boolean {
  * satisfies it; the previous token is never accepted as proof. X-Agent-Token
  * is a confirmation, not an independent credential: gateway-config hands
  * every agent's current token to the gateway bearer, so the gateway token
- * is the effective authority. A revoke does not lock a compromised gateway
- * token out of gateway-config (requireActive:false): rotate its own row here before any
- * revoke (old value stays a bearer for the grace window) or delete the row in the DB.
+ * is the effective authority. A revoke or suspend of the gateway's own row
+ * locks its token out of gateway-config and this route (active row required);
+ * rotate that row here first to cut a leaked value at once (grace: previousToken).
  */
 router.post("/:id/token/rotate", async (req, res) => {
   try {
     const gatewayAuth = await authenticateGatewayCaller(
       req.headers.authorization ?? "",
-      { requireActive: true },
     );
     if (!gatewayAuth.ok) {
       return res.status(gatewayAuth.status).json({ error: gatewayAuth.error });

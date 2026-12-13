@@ -664,7 +664,7 @@ describeOrSkip('POST /api/agents/:id/token/rotate (DB)', () => {
       expect(closed).toMatchObject({ token: res.body.token, previousToken: null, previousTokenExpiresAt: null });
     });
 
-    it('gateway-config keeps its historical auth behaviour (401/403 messages, no isActive check on the gateway token)', async () => {
+    it('gateway-config answers 401/403 for a missing or non-gateway bearer', async () => {
       const noHeader = await request(app).get('/api/agents/gateway-config');
       expect(noHeader.status).toBe(401);
       expect(noHeader.body).toEqual({ error: 'Gateway bearer token required' });
@@ -672,13 +672,25 @@ describeOrSkip('POST /api/agents/:id/token/rotate (DB)', () => {
       const wrong = await request(app).get('/api/agents/gateway-config').set('Authorization', bearer(ordinary.token));
       expect(wrong.status).toBe(403);
       expect(wrong.body).toEqual({ error: 'Gateway token required' });
+    });
 
-      await prisma.agentToken.update({ where: { id: gateway.id }, data: { isActive: false } });
+    // A revoke or suspend of the gateway's own row must lock its token out of
+    // gateway-config, the same as the rotate route: gateway-config hands every
+    // active agent's current token to the gateway bearer, so a leaked, revoked
+    // gateway token may not keep reading them.
+    it.each([
+      { label: 'active', state: { isActive: true, status: 'active' }, expected: 200 },
+      { label: 'suspended (isActive false)', state: { isActive: false, status: 'active' }, expected: 403 },
+      { label: 'revoked (status revoked)', state: { isActive: false, status: 'revoked' }, expected: 403 },
+      { label: 'revoked with isActive still true', state: { isActive: true, status: 'revoked' }, expected: 403 },
+    ])('gateway-config with a gateway row that is $label answers $expected', async ({ state, expected }) => {
+      await prisma.agentToken.update({ where: { id: gateway.id }, data: state });
       try {
         const res = await request(app).get('/api/agents/gateway-config').set('Authorization', bearer(gateway.token));
-        expect(res.status).toBe(200);
+        expect(res.status).toBe(expected);
+        if (expected !== 200) expect(res.body).toEqual({ error: 'Gateway token required' });
       } finally {
-        await prisma.agentToken.update({ where: { id: gateway.id }, data: { isActive: true } });
+        await prisma.agentToken.update({ where: { id: gateway.id }, data: { isActive: true, status: 'active' } });
       }
     });
   });
