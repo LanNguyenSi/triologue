@@ -191,38 +191,52 @@ export async function failModuleRun(
 // bound measures JSON.stringify(card). The summary (caller text) is cut
 // first, and cutting its raw form shrinks the serialised card by at least
 // as much, so one re-check closes the bound. When even an empty summary
-// would not fit (large details), the card keeps a surrogate-safe prefix of
-// the details' serialisation under `details.truncated`, budgeted against
-// the card that will hold it; the budget counts raw characters, so one
-// re-check on the finished card (the prefix escapes as it is embedded,
-// which can only grow it) closes the bound.
+// would not fit (large details), the details are replaced by a
+// surrogate-safe prefix of their serialisation under `details.truncated`.
+// The summary stays whole in that case, unless it alone would already
+// overrun the bound with empty details, which keeps the earlier cut (the
+// summary is emptied and the details take the room). The prefix length is
+// found by search against the finished card: escapes (quotes, backslashes)
+// grow when the prefix is embedded as a string, so a raw-character budget
+// cannot know the serialised cost, while the serialised length of the card
+// never shrinks as the prefix grows. The result is the longest prefix whose
+// card fits, so one more character would overrun the bound.
 function boundCard(card: Record<string, unknown>): Record<string, unknown> {
   let over = JSON.stringify(card).length - MAX_AI_CONTEXT_SERIALIZED_LENGTH;
   if (over <= 0) return card;
 
-  let summary = card.summary as string;
-  summary = truncateSurrogateSafe(summary, Math.max(0, summary.length - over));
-  card.summary = summary;
+  const fullSummary = card.summary as string;
+  card.summary = truncateSurrogateSafe(fullSummary, Math.max(0, fullSummary.length - over));
   over = JSON.stringify(card).length - MAX_AI_CONTEXT_SERIALIZED_LENGTH;
   if (over <= 0) return card;
 
-  // No room is left for the summary here: the cut above emptied it, or the
-  // card would fit, so the details carry the rest of the bound.
+  // The summary cut above emptied the summary and the card is still over,
+  // so the details carry the bound.
   const detailsJson = JSON.stringify(card.details);
-  card.summary = "";
-  card.details = { truncated: "" };
-  const budget = Math.max(
-    0,
-    MAX_AI_CONTEXT_SERIALIZED_LENGTH - (JSON.stringify(card).length - 2),
-  );
-  let truncated = truncateSurrogateSafe(detailsJson, budget);
-  card.details = { truncated };
-  const embeddedOver = JSON.stringify(card).length - MAX_AI_CONTEXT_SERIALIZED_LENGTH;
-  if (embeddedOver > 0) {
-    truncated = truncateSurrogateSafe(truncated, Math.max(0, truncated.length - embeddedOver));
-    card.details = { truncated };
+  const cardWith = (summary: string, prefix: string): Record<string, unknown> => ({
+    ...card,
+    summary,
+    details: { truncated: prefix },
+  });
+  const fits = (candidate: Record<string, unknown>): boolean =>
+    JSON.stringify(candidate).length <= MAX_AI_CONTEXT_SERIALIZED_LENGTH;
+
+  const summary = fits(cardWith(fullSummary, "")) ? fullSummary : "";
+
+  // Every kept character costs at least one serialised character, so no
+  // prefix longer than the bound can fit. Binary search for the largest
+  // length whose surrogate-safe prefix fits.
+  let low = 0;
+  let high = Math.min(detailsJson.length, MAX_AI_CONTEXT_SERIALIZED_LENGTH);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(cardWith(summary, truncateSurrogateSafe(detailsJson, mid)))) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
   }
-  return card;
+  return cardWith(summary, truncateSurrogateSafe(detailsJson, low));
 }
 
 export async function postModuleRunCard(

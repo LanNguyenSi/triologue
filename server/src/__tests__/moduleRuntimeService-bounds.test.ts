@@ -20,7 +20,11 @@
  *     summary is cut first (to the content bound, then, if the card is
  *     still over, to what the card leaves); only when even an empty
  *     summary would not fit are the details replaced by their serialisation
- *     cut under details.truncated. All cuts are surrogate-safe.
+ *     cut under details.truncated, with the summary kept whole and the
+ *     prefix as long as the card allows (one more character would break
+ *     the bound, so the card ends within the cost of one character of the
+ *     bound). Only a summary that alone overruns the bound is emptied. All
+ *     cuts are surrogate-safe.
  *
  * Rows pin the regressions no existing test catches: an unbounded title or
  * summary reaching the write (long rows), an unconditional slice mangling
@@ -29,9 +33,11 @@
  * with an empty summary (large-details rows), a summary-only cut that
  * replaces details when the summary alone suffices (small-details row),
  * and a cut that ignores JSON escaping of the stored details string
- * (quote-blob row), and a details budget that counts the whole details
+ * (quote-blob row), a details budget that counts the whole details
  * serialisation raw and empties the truncated prefix of an escape-heavy
- * blob (escape-heavy row).
+ * blob (escape-heavy row), and a details cut that over-cuts escape-heavy
+ * text (quotes, backslashes, control characters) or drops a summary the
+ * card has room for (filled-card rows).
  */
 
 import {
@@ -45,6 +51,24 @@ import { hasLoneSurrogate } from '../utils/validation';
 const TITLE_LIMIT = 300;
 const CONTENT_LIMIT = 10000;
 const AI_CONTEXT_LIMIT = 8192;
+// The costliest single character of the kept details prefix once embedded:
+// a quote or a backslash serialises as two characters (a surrogate pair is
+// two units at the same cost).
+const COSTLIEST_CHAR = 2;
+
+// A card whose details were cut: the summary is kept whole, the card is
+// within the bound and within the costliest character of it (so the
+// prefix is the longest that fits), and nothing is a lone surrogate.
+function expectFilledCard(aiContext: Record<string, unknown>, summary: string): void {
+  const serialized = JSON.stringify(aiContext);
+  expect(serialized.length).toBeLessThanOrEqual(AI_CONTEXT_LIMIT);
+  expect(serialized.length).toBeGreaterThan(AI_CONTEXT_LIMIT - COSTLIEST_CHAR);
+  expect(aiContext.summary).toBe(summary);
+  const truncated = (aiContext.details as { truncated: unknown }).truncated;
+  expect(typeof truncated).toBe('string');
+  expect(truncated).not.toBe('');
+  expect(hasLoneSurrogate(serialized)).toBe(false);
+}
 
 const services = {
   prisma: {
@@ -187,18 +211,12 @@ describe('postModuleRunCard: Message.content and aiContext bounds', () => {
       },
     },
     {
-      name: 'bounds the card by truncating details when even an empty summary would not fit',
+      name: 'truncates details and keeps the summary when the card is over only because of the details',
       summary: 'Screening abgeschlossen',
       details: { blob: 'z'.repeat(9000) },
       check: (content, aiContext) => {
         expect(content).toBe(`${PREFIX}Screening abgeschlossen`);
-        const serialized = JSON.stringify(aiContext);
-        expect(serialized.length).toBeLessThanOrEqual(AI_CONTEXT_LIMIT);
-        expect(serialized.length).toBeGreaterThan(AI_CONTEXT_LIMIT - 200);
-        expect(aiContext.summary).toBe('');
-        const truncated = (aiContext.details as { truncated: unknown }).truncated;
-        expect(typeof truncated).toBe('string');
-        expect(hasLoneSurrogate(serialized)).toBe(false);
+        expectFilledCard(aiContext, 'Screening abgeschlossen');
       },
     },
     {
@@ -211,23 +229,60 @@ describe('postModuleRunCard: Message.content and aiContext bounds', () => {
       details: { blob: 'a"'.repeat(20000) },
       check: (content, aiContext) => {
         expect(content).toBe(`${PREFIX}Screening abgeschlossen`);
-        const serialized = JSON.stringify(aiContext);
-        expect(serialized.length).toBeLessThanOrEqual(AI_CONTEXT_LIMIT);
-        expect(serialized.length).toBeGreaterThan(AI_CONTEXT_LIMIT / 2);
-        const truncated = (aiContext.details as { truncated: unknown }).truncated;
-        expect(typeof truncated).toBe('string');
-        expect(truncated).not.toBe('');
-        expect(hasLoneSurrogate(serialized)).toBe(false);
+        expectFilledCard(aiContext, 'Screening abgeschlossen');
       },
     },
     {
-      name: 'bounds a long summary together with large details',
+      name: 'fills the card to its bound with backslash-heavy details',
+      summary: 'Screening abgeschlossen',
+      // Each backslash serialises as two characters in the details, and
+      // again as two when the prefix is embedded.
+      details: { blob: '\\'.repeat(20000) },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'Screening abgeschlossen'),
+    },
+    {
+      name: 'fills the card to its bound with control-character details',
+      summary: 'Screening abgeschlossen',
+      details: { blob: '\u0001\n\t'.repeat(10000) },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'Screening abgeschlossen'),
+    },
+    {
+      name: 'fills the card to its bound with details of mixed escapes and plain text',
+      summary: 'Screening abgeschlossen',
+      details: { blob: 'ab"\\c\u0002'.repeat(4000), other: ['x"y'.repeat(2000)] },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'Screening abgeschlossen'),
+    },
+    {
+      name: 'keeps a medium summary whole and fills the rest with details',
+      summary: 'm'.repeat(3000),
+      details: { blob: 'z"'.repeat(9000) },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'm'.repeat(3000)),
+    },
+    {
+      name: 'keeps a summary with an escape-heavy text whole when details are cut',
+      summary: 'say "hi" \\ \n'.repeat(100),
+      details: { blob: 'z'.repeat(9000) },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'say "hi" \\ \n'.repeat(100)),
+    },
+    {
+      name: 'keeps a surrogate pair whole or drops it at the details cut, for either parity',
+      summary: 'ok',
+      details: { blob: '\u{1F600}'.repeat(6000) },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'ok'),
+    },
+    {
+      name: 'keeps a surrogate pair whole or drops it at the details cut, other parity',
+      summary: 'o',
+      details: { blob: '\u{1F600}'.repeat(6000) },
+      check: (_content, aiContext) => expectFilledCard(aiContext, 'o'),
+    },
+    {
+      name: 'empties a summary that alone overruns the bound and gives the details the room',
       summary: 'x'.repeat(20000),
       details: { blob: 'z'.repeat(9000) },
       check: (content, aiContext) => {
         expect(content).toHaveLength(CONTENT_LIMIT);
-        expect(JSON.stringify(aiContext).length).toBeLessThanOrEqual(AI_CONTEXT_LIMIT);
-        expect(hasLoneSurrogate(JSON.stringify(aiContext))).toBe(false);
+        expectFilledCard(aiContext, '');
       },
     },
     {
@@ -238,7 +293,7 @@ describe('postModuleRunCard: Message.content and aiContext bounds', () => {
       details: { blob: '"'.repeat(4000) },
       check: (content, aiContext) => {
         expect(content).toBe(`${PREFIX}ok`);
-        expect(JSON.stringify(aiContext).length).toBeLessThanOrEqual(AI_CONTEXT_LIMIT);
+        expectFilledCard(aiContext, 'ok');
       },
     },
     {
