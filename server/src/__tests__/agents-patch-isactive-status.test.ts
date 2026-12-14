@@ -95,6 +95,8 @@ describe("PATCH /api/agents/:id isActive vs status", () => {
     } else {
       expect(tokenUpdate).toHaveBeenCalledTimes(1);
       expect(res.body.isActive).toBe(isActive);
+      // both 200 rows flip isActive, so the status warning must reach the room
+      expect(emit).toHaveBeenCalledWith("agent:warning", expect.anything());
     }
   });
 
