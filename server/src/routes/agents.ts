@@ -1036,9 +1036,18 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
         mentionKey: true,
         userId: true,
         isActive: true,
+        status: true,
       },
     });
     if (!existing) return res.status(404).json({ error: "Agent not found" });
+
+    // isActive only suspends or unsuspends an approved token. Re-enabling a
+    // revoked, pending or rejected one goes through /:id/activate.
+    if (isActive === true && existing.status !== "active") {
+      return res.status(409).json({
+        error: `Agent status is ${existing.status}; use PATCH /api/agents/:id/activate to re-enable it`,
+      });
+    }
 
     const updated = await prisma.agentToken.update({
       where: { id: req.params.id },
