@@ -58,7 +58,12 @@ export async function resolveActiveAgentToken(rawToken: string): Promise<{
       error: { status: 403, message: "Agent is pending admin approval" },
     };
   }
-  if (agentToken.status === "rejected" || !agentToken.isActive) {
+  // Allow-list check (same rule as middleware/auth.ts:39, connectors/proxy.ts:43,
+  // routes/files.ts:114, routes/auth.ts:306): only an active token of an active
+  // agent passes. Anything else (rejected, revoked, or an unknown status) fails
+  // closed, so a status outside pending|active|rejected|revoked can never
+  // authenticate even if it reaches this row with isActive still true.
+  if (agentToken.status !== "active" || !agentToken.isActive) {
     return {
       error: { status: 403, message: "Agent has been deactivated or rejected" },
     };
@@ -72,7 +77,8 @@ export async function resolveActiveAgentToken(rawToken: string): Promise<{
  * resolved agent token to req.agentToken.
  *
  * Returns 401 when the token is missing or invalid.
- * Returns 403 when the agent is pending, rejected, or deactivated.
+ * Returns 403 when the agent is pending, rejected, revoked, or otherwise not
+ * an active token of an active agent.
  * Calls next() on success — never throws.
  */
 export const byoaAuth = async (

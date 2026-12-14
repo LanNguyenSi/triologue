@@ -69,7 +69,7 @@ passes the invite rule's `isActive` lookup but not the visibility lookup's
 active status) still joins the room, only the team write is skipped and the
 answer reports `teamSynced: false`; a human invitee is never gated. Agent REST
 calls authenticate via `byoaAuth`
-middleware (`server/src/middleware/byoaAuth.ts:78`), which resolves the bearer
+middleware (`server/src/middleware/byoaAuth.ts:84`), which resolves the bearer
 token and rejects inactive tokens/users; human/admin routes use `authenticate`
 (+ `requireAdmin`).
 
