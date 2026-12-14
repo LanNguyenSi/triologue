@@ -6,7 +6,9 @@
  *   1. Missing/malformed bearer token → 401 before any DB lookup.
  *   2. Token not found in the DB → 401.
  *   3. Agent status 'pending' → 403 (admin approval pending).
- *   4. Agent status 'rejected', or agentToken.isActive false → 403.
+ *   4. Agent status 'rejected' or 'revoked', an unknown status, or
+ *      agentToken.isActive false → 403 (allow-list: only an active status of an
+ *      active token passes; anything else fails closed).
  *   5. agentToken.agentUser.isActive false → 401 (the underlying human/agent
  *      user account itself was deactivated).
  *   6. Valid, active token → next() is called and req.agentToken is set to
@@ -17,8 +19,11 @@
  *   - Remove the `!rawToken` early-return → a request with no Authorization
  *     header would reach the DB lookup with `token: undefined` instead of
  *     failing fast with 401.
- *   - Remove/weaken the `status === 'pending'` or `status === 'rejected' ||
- *     !isActive` branches → a pending/rejected agent would fall through to
+ *   - Remove the `status === 'pending'` branch → a pending agent still gets
+ *     403 from the allow-list, but with the generic message instead of the
+ *     approval-pending one (the pending row asserts the message).
+ *   - Remove/weaken the allow-list (`status !== 'active' || !isActive`) → a
+ *     rejected, revoked or unknown-status agent would fall through to
  *     `next()` and be treated as authenticated.
  */
 
@@ -153,8 +158,8 @@ describe('byoaAuth — token not found', () => {
 
 describe('byoaAuth — pending/rejected/deactivated agent', () => {
   it('returns 403 when the agent is pending admin approval', async () => {
-    // Mutation target: removing this branch lets a not-yet-approved agent
-    // through to next() with a live req.agentToken.
+    // Mutation target: removing this branch leaves the pending agent to the
+    // allow-list, which still answers 403 but with the generic message.
     (prisma.agentToken.findUnique as jest.Mock).mockResolvedValue({
       ...ACTIVE_AGENT,
       status: 'pending',
@@ -201,6 +206,47 @@ describe('byoaAuth — pending/rejected/deactivated agent', () => {
     await byoaAuth(req, res, next);
 
     expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 when the status is revoked while isActive is still true', async () => {
+    // Regression: byoaAuth used a deny-list (`status === 'rejected' ||
+    // !isActive`), so a row whose status was revoked but whose isActive flag
+    // had not been cleared slipped through to next(). The allow-list
+    // (`status !== 'active' || !isActive`) rejects it like every other
+    // Bearer site does.
+    (prisma.agentToken.findUnique as jest.Mock).mockResolvedValue({
+      ...ACTIVE_AGENT,
+      status: 'revoked',
+      isActive: true,
+    });
+    const req = buildReq('Bearer byoa_revoked_status');
+    const res = buildRes();
+    const next = jest.fn();
+
+    await byoaAuth(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.body).toEqual({ error: 'Agent has been deactivated or rejected' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 for an unknown status (e.g. suspended) with isActive true', async () => {
+    // Regression: any status outside pending|active|rejected|revoked was not
+    // in the old deny-list and reached next(). The allow-list fails it closed.
+    (prisma.agentToken.findUnique as jest.Mock).mockResolvedValue({
+      ...ACTIVE_AGENT,
+      status: 'suspended',
+      isActive: true,
+    });
+    const req = buildReq('Bearer byoa_suspended');
+    const res = buildRes();
+    const next = jest.fn();
+
+    await byoaAuth(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.body).toEqual({ error: 'Agent has been deactivated or rejected' });
     expect(next).not.toHaveBeenCalled();
   });
 });
