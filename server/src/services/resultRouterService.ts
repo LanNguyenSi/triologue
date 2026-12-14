@@ -197,12 +197,17 @@ async function postSystemMessage(
       roomId,
       content,
     });
-    // Over the daily limit the summary is still posted, but with every mention
-    // defused so the gateway wakes no agent and no further credit is spent: the
-    // handles the server built lose their "@" and any "@" a user put in the task
-    // title can no longer be read as a handle by mentionsHandle. The warning
-    // threshold has no channel here: this posts as the system, returns nothing
-    // to the sender and never emits "mention:warning", so it is dropped.
+    // Over the daily limit the summary is still posted, but with its mentions
+    // defused so the gateway wakes no agent and no further credit is spent: each
+    // "@" that mentionsHandle's rule 1 could read as the start of a handle (at
+    // the start of the text, or not right after a character of [A-Za-z0-9_.-])
+    // is replaced by U+FF20, so neither a handle this server built nor one a user
+    // put in the task title is read as a handle any more. An "@" rule 1 already
+    // excludes, as in an e-mail (a@b.de) or a name (logo@2x.png), stays exactly
+    // as it is: it is never part of a mention, so it cannot wake an agent and is
+    // left untouched. The warning threshold has no channel here: this posts as
+    // the system, returns nothing to the sender and never emits
+    // "mention:warning", so it is dropped.
     const body = quota.allowed ? content : defuseMentions(content);
 
     const message = await prisma.message.create({
@@ -242,16 +247,21 @@ async function postSystemMessage(
 }
 
 /**
- * Renders every mention in a system message ineffective by dropping each "@".
- * The handles this service builds (@assignee, @reviewer) then show without
- * their "@", and an "@" a user wrote into the task title can no longer be read
- * as a handle by mentionsHandle, the rule the agent gateway dispatches on.
- * Used when the sender's daily mention quota is spent but the status summary
- * must still be posted (best effort: the status change itself never depends on
- * it). Removing "@" cannot create a mention, so no agent is ever woken.
+ * Renders every mention in a system message ineffective without disturbing text
+ * that is not a mention. Each "@" that mentionsHandle's rule 1 could read as the
+ * start of a handle (at the start of the text, or not immediately after a
+ * character of [A-Za-z0-9_.-]) is replaced by U+FF20 (FULLWIDTH COMMERCIAL AT),
+ * which mentionsHandle does not match, so no handle it is given is found any
+ * more. An "@" that rule 1 already excludes, as in an e-mail (a@b.de) or a name
+ * (logo@2x.png), stays byte-identical: it is never read as a mention, so leaving
+ * it cannot wake an agent. Replacing an "@" with a character that is neither "@"
+ * nor a handle character cannot create a mention either, so no agent is ever
+ * woken. Used when the sender's daily mention quota is spent but the status
+ * summary must still be posted (best effort: the status change itself never
+ * depends on it).
  */
 function defuseMentions(content: string): string {
-  return content.replace(/@/g, "");
+  return content.replace(/(?<![A-Za-z0-9_.-])@/g, "\uFF20");
 }
 
 async function safeCreateInboxItems(input: InboxCreateInput): Promise<void> {

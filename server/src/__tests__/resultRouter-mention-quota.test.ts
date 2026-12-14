@@ -17,10 +17,14 @@
  * open inside the limiter, and any throw in postSystemMessage stays in its
  * existing try/catch. Mutation-check intent: removing the applyMentionQuota
  * call stops billing every billable row; removing the defuse lets an
- * over-the-limit summary keep a waking mention; removing the senderUserType
- * argument charges an agent sender as if it were human; reading the route's
- * updater type as HUMAN (the PATCH row) bills an agent; defusing on the warning
- * threshold too (the 12th-credit row) strips a mention the sender may still use.
+ * over-the-limit summary keep a waking mention; defusing by stripping every "@"
+ * (or by dropping the "not after a word character" rule-1 precondition) breaks
+ * an e-mail or file-name row, whose ASCII "@" must survive; replacing the
+ * mention "@" with "@" instead of U+FF20 leaves a waking mention; removing the
+ * senderUserType argument charges an agent sender as if it were human; reading
+ * the route's updater type as HUMAN (the PATCH row) bills an agent; defusing on
+ * the warning threshold too (the 12th-credit row) strips a mention the sender
+ * may still use.
  */
 
 let currentUser: { id: string; username: string; userType: string; displayName: string; isAdmin: boolean };
@@ -133,6 +137,10 @@ interface Row {
   credit: 'bill' | 'none' | 'inc';
   // Whether the posted content still wakes a room agent via mentionsHandle.
   wakesAgent: boolean;
+  // For a defused (over-the-limit) row that carries a non-mention "@" (an
+  // e-mail, a file name): a substring of the title whose ASCII "@" must survive
+  // the defusal byte-for-byte. Absent on rows whose only "@" are mentions.
+  retainedAt?: string;
   // Status the summary is built for (default done) and, for in_review, the
   // reviewer the summary names as @handle.
   newStatus?: 'done' | 'in_review';
@@ -271,6 +279,63 @@ const rows: Row[] = [
     credit: 'bill',
     wakesAgent: true,
   },
+  {
+    // Over the limit the built @assignee is defused, but the "@" inside the
+    // e-mail is preceded by a word character, so rule 1 excludes it and the
+    // defusal leaves "ops@a.de" untouched.
+    case: 'human updater over the limit, an e-mail in the title: mention defused, the e-mail "@" kept',
+    updatedByUserType: 'HUMAN',
+    title: 'Ping ops@a.de about login',
+    assigneeId: 'agent-foreign',
+    users: { 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 15,
+    credit: 'inc',
+    wakesAgent: false,
+    retainedAt: 'ops@a.de',
+  },
+  {
+    // Same boundary from the other side: the "@" in a file name sits after a
+    // word character, so it is not a mention candidate and is not replaced.
+    case: 'human updater over the limit, a file name logo@2x.png in the title: mention defused, the name kept',
+    updatedByUserType: 'HUMAN',
+    title: 'Resize logo@2x.png for login',
+    assigneeId: 'agent-foreign',
+    users: { 'agent-foreign': 'foreignagent' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 15,
+    credit: 'inc',
+    wakesAgent: false,
+    retainedAt: 'logo@2x.png',
+  },
+  {
+    // A title that opens with the mention: the "@" is preceded by the opening
+    // quote of the summary's Task "..." wrapper, a non-word character, so rule 1
+    // reads it as a handle and the defusal replaces it.
+    case: 'human updater over the limit, @agent at the start of the title: that mention is defused too',
+    updatedByUserType: 'HUMAN',
+    title: '@foreignagent login bug',
+    assigneeId: 'assignee-human',
+    users: { 'assignee-human': 'humanassignee' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 15,
+    credit: 'inc',
+    wakesAgent: false,
+  },
+  {
+    // The same mention after a parenthesis: rule 1 excludes only the five
+    // characters [A-Za-z0-9_.-], so a "(" still lets the "@" start a handle and
+    // the defusal must catch it here too.
+    case: 'human updater over the limit, @agent after a "(" in the title: that mention is defused too',
+    updatedByUserType: 'HUMAN',
+    title: '(@foreignagent) login bug',
+    assigneeId: 'assignee-human',
+    users: { 'assignee-human': 'humanassignee' },
+    agents: [foreign('foreignagent')],
+    usedBefore: 15,
+    credit: 'inc',
+    wakesAgent: false,
+  },
 ];
 
 let redis: FakeRedis;
@@ -347,8 +412,12 @@ describe('status summary: daily mention quota and defusal', () => {
     const woken = mentionedHandle(posted, row.agents);
     if (row.wakesAgent) expect(woken).not.toBeNull();
     else {
+      // Defused: mentionsHandle is false for every possible room handle (both
+      // the mention key and the username of every room agent).
       expect(woken).toBeNull();
-      expect(posted).not.toContain('@');
+      // The defusal is targeted: a non-mention "@" (e-mail, file name) that
+      // rule 1 excludes is kept byte-for-byte.
+      if (row.retainedAt) expect(posted).toContain(row.retainedAt);
     }
   });
 
