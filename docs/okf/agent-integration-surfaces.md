@@ -3,7 +3,7 @@ type: module
 title: Agent integration surfaces — registration, mention delivery, quotas
 description: Server-side BYOA surfaces in triologue — POST /api/agents tiered registration, Socket.io/REST mention-inbox fan-out (no server-side webhook dispatch; gateway owns routing), and the two-layer mention quota (per-human daily limit in one Redis counter per user and UTC day + per-agent in-memory send limits)
 tags: [agents, byoa, mentions, gateway, quotas]
-timestamp: 2026-12-14T06:15:42Z
+timestamp: 2026-12-14T08:29:31Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/agents.ts
@@ -324,9 +324,14 @@ message, so a path that forgets it would bill nothing: the Socket.io
 posted with the human who changed the status as sender and a text that carries
 `@assignee`, `@reviewer` and the user-authored task title, so the gateway can
 wake a mentioned agent whatever the messageType). Unlike the other three, the
-summary is never refused at the limit: over it, it is still posted with every
-mention defused (the built handles lose their `@` and an `@` in the title can
-no longer be matched by `mentionsHandle`, so the gateway wakes no agent), and
+summary is never refused at the limit: over it, it is still posted with its
+mentions defused (`defuseMentions`, `server/src/services/resultRouterService.ts:264#"/(?<![A-Za-z0-9_.-])@/g"`:
+each `@` that rule 1 of `mentionsHandle` could read as the start of a handle
+(at the start of the text, or not right after a character of `[A-Za-z0-9_.-]`)
+is replaced by U+FF20, so neither the built `@assignee`/`@reviewer` nor an `@`
+in the title is matched any more, while an `@` that rule 1 already excludes, as
+in an e-mail or `logo@2x.png`, stays byte-identical; the gateway wakes no
+agent), and
 its warning threshold has no channel (postSystemMessage returns nothing to the
 sender and never emits `mention:warning`), so the warning is dropped; a Redis
 or quota-DB failure stays best effort inside the service's own try/catch and
