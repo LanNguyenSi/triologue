@@ -19,10 +19,12 @@
  *   - Remove the `!rawToken` early-return → a request with no Authorization
  *     header would reach the DB lookup with `token: undefined` instead of
  *     failing fast with 401.
- *   - Remove/weaken the `status === 'pending'` branch or the allow-list
- *     (`status !== 'active' || !isActive`) → a pending, rejected, revoked or
- *     unknown-status agent would fall through to `next()` and be treated as
- *     authenticated.
+ *   - Remove the `status === 'pending'` branch → a pending agent still gets
+ *     403 from the allow-list, but with the generic message instead of the
+ *     approval-pending one (the pending row asserts the message).
+ *   - Remove/weaken the allow-list (`status !== 'active' || !isActive`) → a
+ *     rejected, revoked or unknown-status agent would fall through to
+ *     `next()` and be treated as authenticated.
  */
 
 jest.mock('../lib/prisma', () => ({
@@ -156,8 +158,8 @@ describe('byoaAuth — token not found', () => {
 
 describe('byoaAuth — pending/rejected/deactivated agent', () => {
   it('returns 403 when the agent is pending admin approval', async () => {
-    // Mutation target: removing this branch lets a not-yet-approved agent
-    // through to next() with a live req.agentToken.
+    // Mutation target: removing this branch leaves the pending agent to the
+    // allow-list, which still answers 403 but with the generic message.
     (prisma.agentToken.findUnique as jest.Mock).mockResolvedValue({
       ...ACTIVE_AGENT,
       status: 'pending',
