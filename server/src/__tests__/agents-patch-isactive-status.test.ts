@@ -1,6 +1,7 @@
 /**
  * PATCH /api/agents/:id: isActive:true must not re-enable a token whose
- * status is not active. New file because no mocked PATCH /:id test exists.
+ * status is not active, also when the status changes between the handler's
+ * read and its write. New file because no mocked PATCH /:id test exists.
  */
 
 type Row = {
@@ -10,17 +11,48 @@ type Row = {
   userId: string;
   isActive: boolean;
   status: string;
+  webhookUrl?: string | null;
+  description?: string | null;
 };
+// `row` is the database. `afterRead` runs once right after the handler's
+// first read, so a test can change the row the way a concurrent request would.
 let row: Row | null = null;
+let afterRead: (() => void) | null = null;
 const tokenUpdate = jest.fn();
 
 jest.mock("../lib/prisma", () => {
   const prismaMock: Record<string, unknown> = {
     agentToken: {
-      findUnique: jest.fn(async () => row),
-      update: (args: { data: Record<string, unknown> }) => {
+      findUnique: jest.fn(async () => {
+        const snapshot = row && { ...row };
+        const hook = afterRead;
+        afterRead = null;
+        hook?.();
+        return snapshot;
+      }),
+      // Answers as the database does for the given where clause: a row that
+      // does not match every key gives P2025 and nothing is written.
+      update: (args: {
+        where: Record<string, unknown>;
+        data: Record<string, unknown>;
+      }) => {
         tokenUpdate(args);
-        return Promise.resolve({ id: "tok-1", ...row, ...args.data });
+        const { Prisma } = jest.requireActual("@prisma/client");
+        const matches =
+          row !== null &&
+          Object.entries(args.where).every(
+            ([k, v]) => (row as Record<string, unknown>)[k] === v,
+          );
+        if (!matches) {
+          return Promise.reject(
+            new Prisma.PrismaClientKnownRequestError("not found", {
+              code: "P2025",
+              clientVersion: "test",
+            }),
+          );
+        }
+        row = { ...row!, ...args.data } as Row;
+        return Promise.resolve({ ...row });
       },
     },
     roomParticipant: { findMany: jest.fn(async () => [{ roomId: "r-1" }]) },
@@ -63,6 +95,7 @@ const patch = (body: Record<string, unknown>) =>
   request(buildApp()).patch("/api/agents/tok-1").send(body);
 
 beforeEach(() => {
+  afterRead = null;
   tokenUpdate.mockClear();
   emit.mockClear();
 });
@@ -107,5 +140,85 @@ describe("PATCH /api/agents/:id isActive vs status", () => {
 
     expect(res.status).toBe(200);
     expect(tokenUpdate.mock.calls[0][0].data).toEqual({ description: "x" });
+  });
+});
+
+describe("PATCH /api/agents/:id status changes between read and write", () => {
+  const active: Row = {
+    id: "tok-1",
+    name: "bot",
+    mentionKey: "bot",
+    userId: "u-1",
+    isActive: false,
+    status: "active",
+    webhookUrl: "https://old.example/hook",
+    description: "old",
+  };
+
+  it.each([
+    ["revoked"],
+    ["pending"],
+    ["rejected"],
+  ])(
+    "isActive true: status becomes %s after the read -> 409 with the current status, nothing written",
+    async (flipped) => {
+      row = { ...active };
+      afterRead = () => {
+        row = { ...row!, status: flipped, isActive: false };
+      };
+
+      const res = await patch({
+        isActive: true,
+        webhookUrl: "https://new.example/hook",
+        description: "new",
+      });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toContain(`status is ${flipped}`);
+      expect(res.body.error).toContain("/activate");
+      expect(row).toMatchObject({
+        status: flipped,
+        isActive: false,
+        webhookUrl: "https://old.example/hook",
+        description: "old",
+      });
+      expect(emit).not.toHaveBeenCalled();
+    },
+  );
+
+  it("isActive true: row deleted after the read -> 404, no warning", async () => {
+    row = { ...active };
+    afterRead = () => {
+      row = null;
+    };
+
+    const res = await patch({ isActive: true, description: "new" });
+
+    expect(res.status).toBe(404);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("isActive true on an active row: the write is conditioned on the status", async () => {
+    row = { ...active };
+
+    const res = await patch({ isActive: true });
+
+    expect(res.status).toBe(200);
+    expect(tokenUpdate.mock.calls[0][0].where).toEqual({
+      id: "tok-1",
+      status: "active",
+    });
+  });
+
+  it.each([
+    ["isActive false", { isActive: false }],
+    ["no isActive", { description: "x" }],
+  ])("%s: the write is not conditioned on the status", async (_n, body) => {
+    row = { ...active, isActive: true, status: "revoked" };
+
+    const res = await patch(body);
+
+    expect(res.status).toBe(200);
+    expect(tokenUpdate.mock.calls[0][0].where).toEqual({ id: "tok-1" });
   });
 });
