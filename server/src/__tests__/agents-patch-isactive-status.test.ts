@@ -18,6 +18,7 @@ type Row = {
 // first read, so a test can change the row the way a concurrent request would.
 let row: Row | null = null;
 let afterRead: (() => void) | null = null;
+let updateError: Error | null = null;
 const tokenUpdate = jest.fn();
 
 jest.mock("../lib/prisma", () => {
@@ -37,6 +38,7 @@ jest.mock("../lib/prisma", () => {
         data: Record<string, unknown>;
       }) => {
         tokenUpdate(args);
+        if (updateError) return Promise.reject(updateError);
         const { Prisma } = jest.requireActual("@prisma/client");
         const matches =
           row !== null &&
@@ -96,6 +98,7 @@ const patch = (body: Record<string, unknown>) =>
 
 beforeEach(() => {
   afterRead = null;
+  updateError = null;
   tokenUpdate.mockClear();
   emit.mockClear();
 });
@@ -195,6 +198,33 @@ describe("PATCH /api/agents/:id status changes between read and write", () => {
     const res = await patch({ isActive: true, description: "new" });
 
     expect(res.status).toBe(404);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("isActive true: status is active again on the second read -> 409 asking to retry", async () => {
+    // the write found no match (revoked at that moment), the row is active again at the second read
+    row = { ...active };
+    const { Prisma } = jest.requireActual("@prisma/client");
+    updateError = new Prisma.PrismaClientKnownRequestError("not found", {
+      code: "P2025",
+      clientVersion: "test",
+    });
+
+    const res = await patch({ isActive: true });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain("changed during the request");
+    expect(res.body.error).not.toContain("status is active");
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("isActive true: a write error other than P2025 -> 500, no 409, no warning", async () => {
+    row = { ...active };
+    updateError = new Error("connection lost");
+
+    const res = await patch({ isActive: true });
+
+    expect(res.status).toBe(500);
     expect(emit).not.toHaveBeenCalled();
   });
 

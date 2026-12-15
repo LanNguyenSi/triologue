@@ -1049,9 +1049,11 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
       });
     }
 
-    // The status check above read an earlier row. A revoke or suspend between
+    // The status check above read an earlier row. A revoke or reject between
     // that read and this write must not leave a non-active token enabled, so
     // an enabling request repeats the status condition in the write itself.
+    // A suspend leaves the status active, so against a concurrent suspend the
+    // last writer wins.
     let updated;
     try {
       updated = await prisma.agentToken.update({
@@ -1075,6 +1077,11 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
         select: { status: true },
       });
       if (!current) return res.status(404).json({ error: "Agent not found" });
+      if (current.status === "active") {
+        return res.status(409).json({
+          error: "Agent status changed during the request; retry",
+        });
+      }
       return res.status(409).json({
         error: `Agent status is ${current.status}; use PATCH /api/agents/:id/activate to re-enable it`,
       });
