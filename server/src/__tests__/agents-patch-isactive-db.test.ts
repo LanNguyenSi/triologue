@@ -1,13 +1,17 @@
 /**
- * DB-backed check of PATCH /api/agents/:id with isActive:true against a real
- * row, and of the delete/activate overlap (PATCH /:id/activate against
- * DELETE /:id: a deleted agent is not revived, whatever the interleaving): a revoked row stays disabled and keeps its metadata, and a revoke that
- * lands between the route's status read and its write (forced through a
- * $extends hook, as projectTeam.db.test.ts forces its interleavings) gives
- * 409 and leaves the metadata alone. Gated on
- * RUN_DB_TESTS=1 (needs a migrated Postgres). New file because no DB-backed
- * test of the agent PATCH route exists; the overlap tests live here because
- * they need the same seam and fixtures.
+ * DB-backed checks of the agent routes against real rows, gated on
+ * RUN_DB_TESTS=1 (needs a migrated Postgres). The seam below forces
+ * interleavings through a $extends hook, as projectTeam.db.test.ts does.
+ * PATCH /api/agents/:id isActive:true: a revoked row stays disabled and keeps
+ * its metadata, and a revoke between the route's status read and its write
+ * gives 409.
+ * PATCH /api/agents/:id against concurrent writers: suspend and enable end in
+ * the last writer's state, the warning event follows the stored change, and
+ * a creator account delete does not deadlock with a metadata write.
+ * PATCH /:id/activate against DELETE /:id: a deleted agent is not revived
+ * whatever the interleaving, and a failed delete leaves the user untouched.
+ * New file because no DB-backed test of the agent routes existed; the
+ * overlap tests live here because they need the same seam and fixtures.
  */
 
 import crypto from 'crypto';
@@ -20,9 +24,28 @@ const prisma = new PrismaClient();
 
 // One-shot callback that runs right after the route's first agentToken read.
 let afterAgentRead: (() => Promise<void>) | null = null;
+// One-shot callback that runs right before the next agentToken write.
+let beforeTokenUpdate: (() => Promise<void>) | null = null;
+// One-shot: the next roomParticipant.deleteMany fails.
+let failParticipantDelete = false;
 const seamClient = prisma.$extends({
   query: {
+    roomParticipant: {
+      async deleteMany({ args, query }) {
+        if (failParticipantDelete) {
+          failParticipantDelete = false;
+          throw new Error('forced failure');
+        }
+        return query(args);
+      },
+    },
     agentToken: {
+      async update({ args, query }) {
+        const hook = beforeTokenUpdate;
+        beforeTokenUpdate = null;
+        await hook?.();
+        return query(args);
+      },
       async findUnique({ args, query }) {
         const result = await query(args);
         const hook = afterAgentRead;
@@ -34,6 +57,8 @@ const seamClient = prisma.$extends({
   },
 });
 
+const warnings: Array<{ type: string; roomId: string }> = [];
+
 function loadApp(): express.Express {
   (globalThis as { prisma?: unknown }).prisma = seamClient;
   let agents!: express.Router;
@@ -43,6 +68,12 @@ function loadApp(): express.Express {
   });
   const app = express();
   app.use(express.json());
+  app.set('io', {
+    to: (roomId: string) => ({
+      emit: (_event: string, payload: { type: string }) =>
+        warnings.push({ type: payload.type, roomId }),
+    }),
+  });
   app.use('/api/agents', agents);
   return app;
 }
@@ -156,13 +187,13 @@ describeOrSkip('PATCH /api/agents/:id isActive:true (database)', () => {
   });
 });
 
-describeOrSkip('PATCH /:id/activate against DELETE /:id (database)', () => {
+describeOrSkip('agent routes with overlapping writers (database)', () => {
   let adminJwt: string;
   let adminId: string;
   let app: express.Express;
   let n = 0;
 
-  async function makeAgent(status: string, isActive: boolean) {
+  async function makeAgent(status: string, isActive: boolean, createdById?: string) {
     const label = `ov${n++}`;
     const user = await prisma.user.create({
       data: {
@@ -179,12 +210,21 @@ describeOrSkip('PATCH /:id/activate against DELETE /:id (database)', () => {
         name: `Ov${label}${suffix}`,
         mentionKey: `${label}${suffix}`,
         userId: user.id,
-        createdById: adminId,
+        createdById: createdById ?? adminId,
         status,
         isActive,
       },
     });
   }
+
+  const roomIds: string[] = [];
+  async function joinRoom(userId: string) {
+    const room = await prisma.room.create({ data: { name: `ov-room-${n++}-${suffix}` } });
+    roomIds.push(room.id);
+    await prisma.roomParticipant.create({ data: { userId, roomId: room.id } });
+    return room.id;
+  }
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   const call = (method: 'patch' | 'delete', path: string, body: object = {}) =>
     request(app)[method](`/api/agents/${path}`)
@@ -193,6 +233,7 @@ describeOrSkip('PATCH /:id/activate against DELETE /:id (database)', () => {
   const activate = (id: string, action = 'activate') =>
     call('patch', `${id}/activate`, { action });
   const remove = (id: string) => call('delete', id);
+  const patch = (id: string, body: object) => call('patch', id, body);
 
   async function state(agent: { id: string; userId: string }) {
     const token = await prisma.agentToken.findUniqueOrThrow({ where: { id: agent.id } });
@@ -230,8 +271,13 @@ describeOrSkip('PATCH /:id/activate against DELETE /:id (database)', () => {
   });
 
   afterAll(async () => {
-    await prisma.agentToken.deleteMany({ where: { createdById: adminId } });
+    await prisma.agentToken.deleteMany({ where: { createdById: { in: [adminId, ...userIds] } } });
+    await prisma.room.deleteMany({ where: { id: { in: roomIds } } });
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+  });
+
+  beforeEach(() => {
+    warnings.length = 0;
   });
 
   it.each([['activate'], ['reject']])(
@@ -292,4 +338,103 @@ describeOrSkip('PATCH /:id/activate against DELETE /:id (database)', () => {
       expect(await state(agent)).toEqual(deletedState);
     }
   });
+
+  it('a delete whose participant write fails leaves user, token and room untouched', async () => {
+    const agent = await makeAgent('active', true);
+    const roomId = await joinRoom(agent.userId);
+    failParticipantDelete = true;
+
+    const res = await remove(agent.id);
+
+    expect(res.status).toBe(500);
+    expect(await state(agent)).toEqual({
+      status: 'active',
+      tokenActive: true,
+      isDeleted: false,
+      userActive: true,
+    });
+    expect(await prisma.roomParticipant.count({ where: { roomId } })).toBe(1);
+  });
+
+  it('a second delete that lands after the first one read answers 404', async () => {
+    const agent = await makeAgent('active', true);
+    afterAgentRead = async () => {
+      expect((await remove(agent.id)).status).toBe(200);
+    };
+
+    const res = await remove(agent.id);
+
+    expect(res.status).toBe(404);
+    expect(await state(agent)).toEqual(deletedState);
+  });
+
+  it('a creator account delete that waits on the token row does not deadlock a metadata PATCH', async () => {
+    const creator = await prisma.user.create({
+      data: { username: `ov-creator-${suffix}`, displayName: 'creator', userType: 'HUMAN' },
+    });
+    userIds.push(creator.id);
+    const agent = await makeAgent('active', true, creator.id);
+    let accountDelete!: Promise<unknown>;
+    // The PATCH holds the token row here. The creator's account delete takes
+    // its statements in the order DELETE /api/auth/me uses (creator row, the
+    // agent's user row, then the creator's agent tokens) and waits on the
+    // token row before the PATCH writes. (The route itself is not driven here:
+    // its raw audit-log statement fails on this Postgres for reasons outside
+    // this change.)
+    beforeTokenUpdate = async () => {
+      accountDelete = prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${creator.id} FOR UPDATE`;
+        await tx.user.updateMany({
+          where: { id: agent.userId },
+          data: { displayName: 'Deleted Agent' },
+        });
+        await tx.agentToken.deleteMany({ where: { createdById: creator.id } });
+      });
+      await sleep(600);
+    };
+
+    const res = await patch(agent.id, { description: 'new' });
+
+    expect(res.status).toBe(200);
+    await expect(accountDelete).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['suspend', false, true, 'suspended'],
+    ['enable', true, false, 'activated'],
+  ])(
+    '%s arriving while the opposite write is uncommitted ends as requested with the matching event',
+    async (_name, requested, heldValue, event) => {
+      const agent = await makeAgent('active', !heldValue);
+      const roomId = await joinRoom(agent.userId);
+      let release!: () => void;
+      let held!: () => void;
+      const heldGate = new Promise<void>((r) => (held = r));
+      const releaseGate = new Promise<void>((r) => (release = r));
+      const holder = prisma.$transaction(async (tx) => {
+        await tx.agentToken.update({
+          where: { id: agent.id },
+          data: { isActive: heldValue as boolean },
+        });
+        held();
+        await releaseGate;
+      });
+      await heldGate;
+      // .then starts the request now; a supertest request is lazy until then
+      const pending = patch(agent.id, { isActive: requested }).then((r) => r);
+      await sleep(400);
+      release();
+      await holder;
+
+      const res = await pending;
+
+      expect(res.status).toBe(200);
+      expect(res.body.isActive).toBe(requested);
+      const row = await prisma.agentToken.findUniqueOrThrow({ where: { id: agent.id } });
+      expect(row.isActive).toBe(requested);
+      expect(warnings.filter((w) => w.roomId === roomId)).toEqual([
+        { type: event, roomId },
+      ]);
+    },
+  );
 });

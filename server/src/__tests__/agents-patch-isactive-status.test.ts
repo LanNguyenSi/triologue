@@ -13,6 +13,8 @@ type Row = {
   status: string;
   webhookUrl?: string | null;
   description?: string | null;
+  previousToken?: string | null;
+  previousTokenExpiresAt?: Date | null;
 };
 // `row` is the database. `afterRead` runs once right after the handler's
 // first read, so a test can change the row the way a concurrent request would.
@@ -24,21 +26,6 @@ const tokenUpdate = jest.fn();
 jest.mock("../lib/prisma", () => {
   const prismaMock: Record<string, unknown> = {
     agentToken: {
-      // Answers as the database does for the where clause: reports how many
-      // rows matched and writes only those.
-      updateMany: (args: {
-        where: Record<string, unknown>;
-        data: Record<string, unknown>;
-      }) => {
-        const matches =
-          row !== null &&
-          Object.entries(args.where).every(
-            ([k, v]) => (row as Record<string, unknown>)[k] === v,
-          );
-        if (!matches) return Promise.resolve({ count: 0 });
-        row = { ...row!, ...args.data } as Row;
-        return Promise.resolve({ count: 1 });
-      },
       findUnique: jest.fn(async () => {
         const snapshot = row && { ...row };
         const hook = afterRead;
@@ -73,6 +60,8 @@ jest.mock("../lib/prisma", () => {
       },
     },
     roomParticipant: { findMany: jest.fn(async () => [{ roomId: "r-1" }]) },
+    // The row lock read: the isActive stored at that moment.
+    $queryRaw: jest.fn(async () => (row ? [{ isActive: row.isActive }] : [])),
     $transaction: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
       cb(prismaMock),
     ),
@@ -276,6 +265,29 @@ describe("PATCH /api/agents/:id status changes between read and write", () => {
   });
 });
 
+describe("PATCH /api/agents/:id isActive that is not a boolean", () => {
+  it.each([[null], ["false"], ["true"], [0], [1], [{}], [[]]])(
+    "%p -> 400 and nothing written",
+    async (value) => {
+      row = {
+        id: "tok-1",
+        name: "bot",
+        mentionKey: "bot",
+        userId: "u-1",
+        isActive: true,
+        status: "active",
+      };
+
+      const res = await patch({ isActive: value, description: "new" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe("isActive must be a boolean");
+      expect(tokenUpdate).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("PATCH /api/agents/:id warning follows the stored change", () => {
   // `readAs` is the isActive the handler's read sees, `thenAs` what another
   // request stores right after that read.
@@ -318,4 +330,30 @@ describe("PATCH /api/agents/:id warning follows the stored change", () => {
       }
     },
   );
+});
+
+describe("PATCH /api/agents/:id suspend clears the rotated-out token", () => {
+  it.each([
+    ["an active agent", true],
+    ["an already inactive agent", false],
+  ])("%s: previousToken and its expiry are cleared", async (_n, stored) => {
+    row = {
+      id: "tok-1",
+      name: "bot",
+      mentionKey: "bot",
+      userId: "u-1",
+      isActive: stored,
+      status: "active",
+      previousToken: "old",
+      previousTokenExpiresAt: new Date(),
+    } as Row;
+
+    const res = await patch({ isActive: false });
+
+    expect(res.status).toBe(200);
+    expect(row).toMatchObject({
+      previousToken: null,
+      previousTokenExpiresAt: null,
+    });
+  });
 });

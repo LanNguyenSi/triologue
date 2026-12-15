@@ -1026,6 +1026,9 @@ router.put("/:id/rooms", authenticate, requireAdmin, async (req, res) => {
  */
 router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
   const { webhookUrl, isActive, description } = req.body;
+  if (isActive !== undefined && typeof isActive !== "boolean") {
+    return res.status(400).json({ error: "isActive must be a boolean" });
+  }
 
   try {
     const existing = await prisma.agentToken.findUnique({
@@ -1052,35 +1055,28 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
     // The status check above read an earlier row. A revoke or reject between
     // that read and this write must not leave a non-active token enabled, so
     // an enabling request repeats the status condition in the write itself.
-    // A suspend leaves the status active, so against a concurrent suspend the
-    // last writer wins.
-    // The stored value changes in its own conditional write, so the event
-    // below follows what this request really changed and not the earlier
-    // read: another request may have flipped isActive in between. The row
-    // lock of that write keeps the metadata write after it in the same
-    // transaction.
+    // The token row is locked (FOR UPDATE) before the write, so the write
+    // never overlaps another writer of that row; a suspend that arrives while
+    // an enable is uncommitted waits for it and then suspends, so against a
+    // concurrent suspend or enable the last writer wins. The isActive value
+    // the lock returns is the one this write replaces, and the warning event
+    // follows it, not the earlier read.
     const enabling = isActive === true ? { status: "active" } : {};
     let updated;
     let statusChanged = false;
     try {
       updated = await prisma.$transaction(async (tx) => {
-        if (typeof isActive === "boolean") {
-          const flip = await tx.agentToken.updateMany({
-            where: { id: req.params.id, isActive: !isActive, ...enabling },
-            data: {
-              isActive,
-              ...(isActive === false && {
-                previousToken: null,
-                previousTokenExpiresAt: null,
-              }),
-            },
-          });
-          statusChanged = flip.count > 0;
-        }
+        const locked = await tx.$queryRaw<{ isActive: boolean }[]>`
+          SELECT "isActive" FROM agent_tokens WHERE id = ${req.params.id} FOR UPDATE`;
+        statusChanged =
+          typeof isActive === "boolean" &&
+          locked.length === 1 &&
+          locked[0].isActive !== isActive;
         return tx.agentToken.update({
           where: { id: req.params.id, ...enabling },
           data: {
             ...(webhookUrl !== undefined && { webhookUrl }),
+            ...(isActive !== undefined && { isActive }), ...(isActive === false && { previousToken: null, previousTokenExpiresAt: null }),
             ...(description !== undefined && { description }),
           },
         });
