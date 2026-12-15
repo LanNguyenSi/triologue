@@ -1049,14 +1049,43 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
       });
     }
 
-    const updated = await prisma.agentToken.update({
-      where: { id: req.params.id },
-      data: {
-        ...(webhookUrl !== undefined && { webhookUrl }),
-        ...(isActive !== undefined && { isActive }), ...(isActive === false && { previousToken: null, previousTokenExpiresAt: null }),
-        ...(description !== undefined && { description }),
-      },
-    });
+    // The status check above read an earlier row. A revoke or reject between
+    // that read and this write must not leave a non-active token enabled, so
+    // an enabling request repeats the status condition in the write itself.
+    // A suspend leaves the status active, so against a concurrent suspend the
+    // last writer wins.
+    let updated;
+    try {
+      updated = await prisma.agentToken.update({
+        where: {
+          id: req.params.id,
+          ...(isActive === true && { status: "active" }),
+        },
+        data: {
+          ...(webhookUrl !== undefined && { webhookUrl }),
+          ...(isActive !== undefined && { isActive }), ...(isActive === false && { previousToken: null, previousTokenExpiresAt: null }),
+          ...(description !== undefined && { description }),
+        },
+      });
+    } catch (updateErr) {
+      if ((updateErr as { code?: string } | null)?.code !== "P2025") {
+        throw updateErr;
+      }
+      // No row matched: it was deleted, or its status changed after the read.
+      const current = await prisma.agentToken.findUnique({
+        where: { id: req.params.id },
+        select: { status: true },
+      });
+      if (!current) return res.status(404).json({ error: "Agent not found" });
+      if (current.status === "active") {
+        return res.status(409).json({
+          error: "Agent status changed during the request; retry",
+        });
+      }
+      return res.status(409).json({
+        error: `Agent status is ${current.status}; use PATCH /api/agents/:id/activate to re-enable it`,
+      });
+    }
 
     const statusChanged =
       typeof isActive === "boolean" && isActive !== existing.isActive;
