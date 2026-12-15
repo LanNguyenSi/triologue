@@ -1076,7 +1076,11 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
           where: { id: req.params.id, ...enabling },
           data: {
             ...(webhookUrl !== undefined && { webhookUrl }),
-            ...(isActive !== undefined && { isActive }), ...(isActive === false && { previousToken: null, previousTokenExpiresAt: null }),
+            ...(isActive !== undefined && { isActive }),
+            ...(isActive === false && {
+              previousToken: null,
+              previousTokenExpiresAt: null,
+            }),
             ...(description !== undefined && { description }),
           },
         });
