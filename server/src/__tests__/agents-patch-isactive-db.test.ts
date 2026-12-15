@@ -18,6 +18,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import express from 'express';
 import request from './helpers/loopbackRequest';
+import bcrypt from 'bcryptjs';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -61,11 +62,13 @@ const warnings: Array<{ type: string; roomId: string }> = [];
 
 function loadApp(): express.Express {
   (globalThis as { prisma?: unknown }).prisma = seamClient;
-  let agents!: express.Router;
-  jest.isolateModules(() => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- the route must import the seam client
-    agents = require('../routes/agents').agentRoutes;
-  });
+  // A plain require, not jest.isolateModules: the account delete route builds
+  // SQL with Prisma.join, which an isolated second copy of the Prisma runtime
+  // would not recognise against this file's client.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- the routes must import the seam client
+  const agents = require('../routes/agents').agentRoutes as express.Router;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- same seam client
+  const auth = require('../routes/auth').authRoutes as express.Router;
   const app = express();
   app.use(express.json());
   app.set('io', {
@@ -75,6 +78,7 @@ function loadApp(): express.Express {
     }),
   });
   app.use('/api/agents', agents);
+  app.use('/api/auth', auth);
   return app;
 }
 
@@ -368,35 +372,47 @@ describeOrSkip('agent routes with overlapping writers (database)', () => {
     expect(await state(agent)).toEqual(deletedState);
   });
 
-  it('a creator account delete that waits on the token row does not deadlock a metadata PATCH', async () => {
+  it('a creator account delete that waits on the token row does not deadlock a PATCH that writes it', async () => {
     const creator = await prisma.user.create({
-      data: { username: `ov-creator-${suffix}`, displayName: 'creator', userType: 'HUMAN' },
+      data: {
+        username: `ov-creator-${suffix}`,
+        displayName: 'creator',
+        userType: 'HUMAN',
+        passwordHash: await bcrypt.hash('pw-12345-ab', 4),
+      },
     });
     userIds.push(creator.id);
+    const creatorJwt = jwt.sign({ userId: creator.id }, process.env.JWT_SECRET!, {
+      expiresIn: '1h',
+    });
     const agent = await makeAgent('active', true, creator.id);
-    let accountDelete!: Promise<unknown>;
-    // The PATCH holds the token row here. The creator's account delete takes
-    // its statements in the order DELETE /api/auth/me uses (creator row, the
-    // agent's user row, then the creator's agent tokens) and waits on the
-    // token row before the PATCH writes. (The route itself is not driven here:
-    // its raw audit-log statement fails on this Postgres for reasons outside
-    // this change.)
+    let accountDelete!: Promise<{ status: number }>;
+    let blockedBehindPatch = false;
+    // The PATCH holds the token row here. The creator's account delete is
+    // sent now and is waited for until Postgres reports a backend blocked on
+    // a lock, so the two requests overlap before the PATCH writes.
     beforeTokenUpdate = async () => {
-      accountDelete = prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT id FROM "users" WHERE id = ${creator.id} FOR UPDATE`;
-        await tx.user.updateMany({
-          where: { id: agent.userId },
-          data: { displayName: 'Deleted Agent' },
-        });
-        await tx.agentToken.deleteMany({ where: { createdById: creator.id } });
-      });
-      await sleep(600);
+      accountDelete = request(app)
+        .delete('/api/auth/me')
+        .set('Authorization', `Bearer ${creatorJwt}`)
+        .send({ password: 'pw-12345-ab' })
+        .then((r) => r);
+      for (let i = 0; i < 100 && !blockedBehindPatch; i++) {
+        await sleep(50);
+        const waiting = await prisma.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        blockedBehindPatch = Number(waiting[0].n) > 0;
+      }
     };
 
-    const res = await patch(agent.id, { description: 'new' });
+    const res = await patch(agent.id, { isActive: false, description: 'new' });
+    const del = await accountDelete;
 
-    expect(res.status).toBe(200);
-    await expect(accountDelete).resolves.toBeUndefined();
+    expect(blockedBehindPatch).toBe(true);
+    expect(del.status).toBe(200);
+    expect([200, 404]).toContain(res.status);
+    expect(await prisma.user.findUnique({ where: { id: creator.id } })).toBeNull();
   });
 
   it.each([
