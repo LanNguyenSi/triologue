@@ -6,25 +6,42 @@
 
 type Row = { id: string; userId: string; status: string; trustLevel: string };
 let row: Row | null = null;
+// `userDeleted` is the isDeleted flag of the agent's user. `afterRead` runs
+// once right after the handler's agent read, as a concurrent delete would.
+let userDeleted = false;
+let afterRead: (() => void) | null = null;
 const tokenUpdate = jest.fn();
 const userUpdate = jest.fn();
 
 jest.mock("../lib/prisma", () => {
   const prismaMock: Record<string, unknown> = {
     agentToken: {
-      findUnique: jest.fn(async () => row),
+      findUnique: jest.fn(async () => {
+        const snapshot = row && { ...row };
+        const hook = afterRead;
+        afterRead = null;
+        hook?.();
+        return snapshot;
+      }),
       update: (args: unknown) => {
         tokenUpdate(args);
         return Promise.resolve({});
       },
     },
     user: {
-      update: (args: unknown) => {
+      // Answers as the database does for the where clause: a deleted user
+      // does not match isDeleted: false and nothing is written.
+      updateMany: (args: { where: { isDeleted?: boolean } }) => {
+        if (args.where.isDeleted === false && userDeleted) {
+          return Promise.resolve({ count: 0 });
+        }
         userUpdate(args);
-        return Promise.resolve({});
+        return Promise.resolve({ count: 1 });
       },
     },
-    $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    $transaction: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) =>
+      cb(prismaMock),
+    ),
   };
   return { __esModule: true, default: prismaMock, prisma: prismaMock };
 });
@@ -65,6 +82,8 @@ const written = () => tokenUpdate.mock.calls[0][0].data;
 beforeEach(() => {
   tokenUpdate.mockClear();
   userUpdate.mockClear();
+  userDeleted = false;
+  afterRead = null;
   row = { id: "tok-1", userId: "u-1", status: "pending", trustLevel: "elevated" };
 });
 
@@ -165,6 +184,44 @@ describe("PATCH /api/agents/:id/activate trust level", () => {
       expect(withLevel.body.trustLevel).toBe("standard");
       expect(written()).not.toHaveProperty("trustLevel");
     });
+  });
+
+  describe("deleted agent", () => {
+    it.each([
+      ["activate", "finished before the request", false],
+      ["reject", "finished before the request", false],
+      ["activate", "lands between the read and the write", true],
+      ["reject", "lands between the read and the write", true],
+    ])("%s, delete %s: 404 and nothing written", async (action, _when, late) => {
+      if (late) {
+        afterRead = () => {
+          userDeleted = true;
+        };
+      } else {
+        userDeleted = true;
+      }
+
+      const res = await act({ action });
+
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe("Agent not found");
+      expect(tokenUpdate).not.toHaveBeenCalled();
+      expect(userUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each([["revoked"], ["pending"], ["rejected"]])(
+      "a %s agent whose user is not deleted is activated",
+      async (status) => {
+        row!.status = status;
+
+        const res = await act({ action: "activate" });
+
+        expect(res.status).toBe(200);
+        expect(res.body.status).toBe("active");
+        expect(tokenUpdate).toHaveBeenCalledTimes(1);
+        expect(userUpdate.mock.calls[0][0].data).toEqual({ isActive: true });
+      },
+    );
   });
 
   describe("invalid trustLevel", () => {

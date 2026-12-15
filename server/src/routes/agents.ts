@@ -1054,18 +1054,36 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
     // an enabling request repeats the status condition in the write itself.
     // A suspend leaves the status active, so against a concurrent suspend the
     // last writer wins.
+    // The stored value changes in its own conditional write, so the event
+    // below follows what this request really changed and not the earlier
+    // read: another request may have flipped isActive in between. The row
+    // lock of that write keeps the metadata write after it in the same
+    // transaction.
+    const enabling = isActive === true ? { status: "active" } : {};
     let updated;
+    let statusChanged = false;
     try {
-      updated = await prisma.agentToken.update({
-        where: {
-          id: req.params.id,
-          ...(isActive === true && { status: "active" }),
-        },
-        data: {
-          ...(webhookUrl !== undefined && { webhookUrl }),
-          ...(isActive !== undefined && { isActive }), ...(isActive === false && { previousToken: null, previousTokenExpiresAt: null }),
-          ...(description !== undefined && { description }),
-        },
+      updated = await prisma.$transaction(async (tx) => {
+        if (typeof isActive === "boolean") {
+          const flip = await tx.agentToken.updateMany({
+            where: { id: req.params.id, isActive: !isActive, ...enabling },
+            data: {
+              isActive,
+              ...(isActive === false && {
+                previousToken: null,
+                previousTokenExpiresAt: null,
+              }),
+            },
+          });
+          statusChanged = flip.count > 0;
+        }
+        return tx.agentToken.update({
+          where: { id: req.params.id, ...enabling },
+          data: {
+            ...(webhookUrl !== undefined && { webhookUrl }),
+            ...(description !== undefined && { description }),
+          },
+        });
       });
     } catch (updateErr) {
       if ((updateErr as { code?: string } | null)?.code !== "P2025") {
@@ -1086,9 +1104,6 @@ router.patch("/:id", authenticate, requireAdmin, async (req, res) => {
         error: `Agent status is ${current.status}; use PATCH /api/agents/:id/activate to re-enable it`,
       });
     }
-
-    const statusChanged =
-      typeof isActive === "boolean" && isActive !== existing.isActive;
 
     if (statusChanged) {
       const roomParticipations = await prisma.roomParticipant.findMany({
@@ -1210,21 +1225,28 @@ router.patch("/:id/activate", authenticate, requireAdmin, async (req, res) => {
       ? (requestedTrust ?? "standard")
       : agent.trustLevel;
     const writeTrust = resultingTrust !== agent.trustLevel;
-    await prisma.$transaction([
-      prisma.agentToken.update({
+    // Delete and activate lock the user row first and the token row second.
+    // The user write is conditional on isDeleted: false, so an activate that
+    // meets a finished or concurrent delete matches nothing and writes
+    // nothing; Postgres re-checks the condition after waiting for the lock.
+    const applied = await prisma.$transaction(async (tx) => {
+      // Sync the agent's User record: active <-> inactive mirrors the token status
+      const user = await tx.user.updateMany({
+        where: { id: agent.userId, isDeleted: false },
+        data: { isActive: isActivating },
+      });
+      if (user.count === 0) return false;
+      await tx.agentToken.update({
         where: { id: req.params.id },
         data: {
           status: isActivating ? "active" : "rejected",
           isActive: isActivating, ...(isActivating ? {} : { previousToken: null, previousTokenExpiresAt: null }),
           ...(writeTrust ? { trustLevel: resultingTrust } : {}),
         },
-      }),
-      // Sync the agent's User record — active ↔ inactive mirrors the token status
-      prisma.user.update({
-        where: { id: agent.userId },
-        data: { isActive: isActivating },
-      }),
-    ]);
+      });
+      return true;
+    });
+    if (!applied) return res.status(404).json({ error: "Agent not found" });
 
     res.json({
       success: true,
@@ -1269,19 +1291,25 @@ router.delete("/:id", authenticate, async (req, res) => {
     // Soft delete: mark user as deleted, deactivate agent token
     // Messages remain with senderId=null (foreign key set to null on delete)
     // Also remove from all room participants so deleted agents don't appear in UI
-    await Promise.all([
-      prisma.user.update({
-        where: { id: agent.userId },
+    // One transaction, user row first (the order /:id/activate uses), so the
+    // two routes serialise on the user row. A second delete or a delete that
+    // lost the race to another delete matches nothing and answers 404.
+    const deleted = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.updateMany({
+        where: { id: agent.userId, isDeleted: false },
         data: { isDeleted: true, isActive: false },
-      }),
-      prisma.agentToken.update({
+      });
+      if (user.count === 0) return false;
+      await tx.agentToken.update({
         where: { id: agent.id },
         data: { isActive: false, status: "revoked", previousToken: null, previousTokenExpiresAt: null },
-      }),
-      prisma.roomParticipant.deleteMany({
+      });
+      await tx.roomParticipant.deleteMany({
         where: { userId: agent.userId },
-      }),
-    ]);
+      });
+      return true;
+    });
+    if (!deleted) return res.status(404).json({ error: "Agent not found" });
 
     res.json({
       success: true,

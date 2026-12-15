@@ -1,11 +1,13 @@
 /**
  * DB-backed check of PATCH /api/agents/:id with isActive:true against a real
- * row: a revoked row stays disabled and keeps its metadata, and a revoke that
+ * row, and of the delete/activate overlap (PATCH /:id/activate against
+ * DELETE /:id: a deleted agent is not revived, whatever the interleaving): a revoked row stays disabled and keeps its metadata, and a revoke that
  * lands between the route's status read and its write (forced through a
  * $extends hook, as projectTeam.db.test.ts forces its interleavings) gives
  * 409 and leaves the metadata alone. Gated on
  * RUN_DB_TESTS=1 (needs a migrated Postgres). New file because no DB-backed
- * test of the agent PATCH route exists.
+ * test of the agent PATCH route exists; the overlap tests live here because
+ * they need the same seam and fixtures.
  */
 
 import crypto from 'crypto';
@@ -51,6 +53,10 @@ const describeOrSkip = dbTestsEnabled ? describe : describe.skip;
 
 const suffix = crypto.randomBytes(4).toString('hex');
 const userIds: string[] = [];
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
 
 describeOrSkip('PATCH /api/agents/:id isActive:true (database)', () => {
   let adminJwt: string;
@@ -100,7 +106,6 @@ describeOrSkip('PATCH /api/agents/:id isActive:true (database)', () => {
   afterAll(async () => {
     await prisma.agentToken.deleteMany({ where: { createdById: adminId } });
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });
-    await prisma.$disconnect();
   });
 
   const patch = (id: string, body: Record<string, unknown>) =>
@@ -148,5 +153,143 @@ describeOrSkip('PATCH /api/agents/:id isActive:true (database)', () => {
       description: 'old',
       webhookUrl: null,
     });
+  });
+});
+
+describeOrSkip('PATCH /:id/activate against DELETE /:id (database)', () => {
+  let adminJwt: string;
+  let adminId: string;
+  let app: express.Express;
+  let n = 0;
+
+  async function makeAgent(status: string, isActive: boolean) {
+    const label = `ov${n++}`;
+    const user = await prisma.user.create({
+      data: {
+        username: `${label}-${suffix}`,
+        displayName: label,
+        userType: 'AI_AGENT',
+        isActive,
+      },
+    });
+    userIds.push(user.id);
+    return prisma.agentToken.create({
+      data: {
+        token: `byoa_${label}_${suffix}`,
+        name: `Ov${label}${suffix}`,
+        mentionKey: `${label}${suffix}`,
+        userId: user.id,
+        createdById: adminId,
+        status,
+        isActive,
+      },
+    });
+  }
+
+  const call = (method: 'patch' | 'delete', path: string, body: object = {}) =>
+    request(app)[method](`/api/agents/${path}`)
+      .set('Authorization', `Bearer ${adminJwt}`)
+      .send(body);
+  const activate = (id: string, action = 'activate') =>
+    call('patch', `${id}/activate`, { action });
+  const remove = (id: string) => call('delete', id);
+
+  async function state(agent: { id: string; userId: string }) {
+    const token = await prisma.agentToken.findUniqueOrThrow({ where: { id: agent.id } });
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: agent.userId } });
+    return {
+      status: token.status,
+      tokenActive: token.isActive,
+      isDeleted: user.isDeleted,
+      userActive: user.isActive,
+    };
+  }
+
+  const deletedState = {
+    status: 'revoked',
+    tokenActive: false,
+    isDeleted: true,
+    userActive: false,
+  };
+
+  beforeAll(async () => {
+    app = loadApp();
+    const admin = await prisma.user.create({
+      data: {
+        username: `ov-admin-${suffix}`,
+        displayName: 'admin',
+        userType: 'HUMAN',
+        isAdmin: true,
+      },
+    });
+    adminId = admin.id;
+    userIds.push(admin.id);
+    adminJwt = jwt.sign({ userId: admin.id }, process.env.JWT_SECRET!, {
+      expiresIn: '1h',
+    });
+  });
+
+  afterAll(async () => {
+    await prisma.agentToken.deleteMany({ where: { createdById: adminId } });
+    await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+  });
+
+  it.each([['activate'], ['reject']])(
+    '%s after a finished delete answers 404 and revives nothing',
+    async (action) => {
+      const agent = await makeAgent('pending', false);
+      expect((await remove(agent.id)).status).toBe(200);
+
+      const res = await activate(agent.id, action);
+
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe('Agent not found');
+      expect(await state(agent)).toEqual(deletedState);
+    },
+  );
+
+  it.each([['activate'], ['reject']])(
+    'a delete that lands between the %s read and its write wins',
+    async (action) => {
+      const agent = await makeAgent('pending', false);
+      afterAgentRead = async () => {
+        expect((await remove(agent.id)).status).toBe(200);
+      };
+
+      const res = await activate(agent.id, action);
+
+      expect(res.status).toBe(404);
+      expect(await state(agent)).toEqual(deletedState);
+    },
+  );
+
+  it.each([['revoked'], ['pending'], ['rejected']])(
+    'a %s agent whose user is not deleted is activated',
+    async (status) => {
+      const agent = await makeAgent(status, false);
+
+      const res = await activate(agent.id);
+
+      expect(res.status).toBe(200);
+      expect(await state(agent)).toEqual({
+        status: 'active',
+        tokenActive: true,
+        isDeleted: false,
+        userActive: true,
+      });
+    },
+  );
+
+  it('overlapping delete and activate end consistent, without a deadlock', async () => {
+    for (let i = 0; i < 12; i++) {
+      const agent = await makeAgent('pending', false);
+
+      const [del, act] = await Promise.all([remove(agent.id), activate(agent.id)]);
+
+      expect(del.status).toBe(200);
+      expect([200, 404]).toContain(act.status);
+      // the delete answered success, so the agent is gone whoever ran first
+      expect(await state(agent)).toEqual(deletedState);
+    }
   });
 });
