@@ -220,7 +220,12 @@ describe("PATCH /api/agents/:id status changes between read and write", () => {
 
   it("isActive true: a write error other than P2025 -> 500, no 409, no warning", async () => {
     row = { ...active };
-    updateError = new Error("connection lost");
+    // a Prisma error with its own code: only P2025 means "no row matched"
+    const { Prisma } = jest.requireActual("@prisma/client");
+    updateError = new Prisma.PrismaClientKnownRequestError("pool timeout", {
+      code: "P2024",
+      clientVersion: "test",
+    });
 
     const res = await patch({ isActive: true });
 
