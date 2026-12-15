@@ -397,7 +397,7 @@ describeOrSkip('agent routes with overlapping writers (database)', () => {
         .set('Authorization', `Bearer ${creatorJwt}`)
         .send({ password: 'pw-12345-ab' })
         .then((r) => r);
-      for (let i = 0; i < 100 && !blockedBehindPatch; i++) {
+      for (let i = 0; i < 60 && !blockedBehindPatch; i++) {
         await sleep(50);
         const waiting = await prisma.$queryRaw<{ n: bigint }[]>`
           SELECT count(*) AS n FROM pg_stat_activity
@@ -411,7 +411,7 @@ describeOrSkip('agent routes with overlapping writers (database)', () => {
 
     expect(blockedBehindPatch).toBe(true);
     expect(del.status).toBe(200);
-    expect([200, 404]).toContain(res.status);
+    expect(res.status).toBe(200);
     expect(await prisma.user.findUnique({ where: { id: creator.id } })).toBeNull();
   });
 
