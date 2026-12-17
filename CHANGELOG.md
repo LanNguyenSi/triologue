@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `glob` 13.0.7 in the root and `server` lockfiles (was 13.0.6), for GHSA-3g3m-2fjr-6pw4 (moderate; an `AbortSignal` cancellation could be bypassed so a walk kept traversing the filesystem after its timeout). Lockfile only, dev dependency through `test-exclude` (jest coverage); the declared ranges are unchanged. GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g have no 13.x fix; see the glob 14.0.9 entry below. Next deploy: none.
 - **semver 7.8.6 and 6.3.2 in the lockfiles.** Lockfile-only update of 15 vulnerable records for GHSA-rfgr-cjwv-66j6 (moderate; quadratic CPU use when parsing a crafted version range). No source or dependency-range changes.
 - **glob 14.0.9 under jest coverage (dev only).** The override `glob@^13.0.6 || ^14.0.9` resolves to `^14.0.9` in the root and `server/`, which fixes GHSA-qxr8-q827-836c (moderate, no 13.x fix) for `test-exclude`. GHSA-c6wh-w8c3-cv3g stays open for the `glob` 7.2.3 copies that jest 29 calls; it needs jest 30.
+- **vite 8.3.8 in the lockfile.** Lockfile-only update for GHSA-p4f5-76q4-ffq7 (critical; code execution through a Vite dev server that is exposed to the network), together with the packages the new release needs. No source or dependency-range changes.
 
 ## [0.11.0] - 2026-11-17
 
