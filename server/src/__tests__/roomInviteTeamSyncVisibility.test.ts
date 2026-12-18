@@ -26,7 +26,7 @@
  * creates the membership but reports neither syncedProjectId nor a team write
  * (the syncResult-null branch). No existing suite drives this route.
  *
- * New file because no existing suite drives these routes (AC4); the mock set and
+ * One file for both routes, which no other suite drives; the mock set and
  * the per-row write assertions follow projectTeamAgentVisibility.test.ts.
  *
  * Mutation-check intent: drop the visibility branch in syncLinkedProjectTeam
