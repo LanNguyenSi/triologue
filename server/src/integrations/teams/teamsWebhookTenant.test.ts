@@ -209,17 +209,30 @@ describe('Teams webhook: guest accounts', () => {
     expect(data).not.toHaveProperty('passwordHash');
   });
 
-  it.each([
+  const SENDER_PAIRS: Array<[string, string, string]> = [
     ['ids that share the first 12 characters', `${SHARED_PREFIX}-one`, `${SHARED_PREFIX}-two`],
     ['ids that differ only in letter case', 'Abc-user', 'abc-user'],
     ['ids that differ only in surrounding whitespace', 'abc-user', ' abc-user '],
-  ])('keeps two accounts for %s, also after a restart', async (_label, first, second) => {
-    await post(startServer(), activity({ senderId: first }));
-    await post(startServer(), activity({ senderId: second }));
+  ];
+
+  // Each pair runs in one running server (the in-memory user cache is warm for
+  // the first sender when the second one writes) and across a restart (empty
+  // cache, the accounts come from the database).
+  it.each(
+    SENDER_PAIRS.flatMap(([label, first, second]) => [
+      [`${label}, in one running server`, false, first, second],
+      [`${label}, across a restart`, true, first, second],
+    ]) as Array<[string, boolean, string, string]>,
+  )('keeps two accounts for %s', async (_label, restart, first, second) => {
+    const app = startServer();
+    await post(app, activity({ senderId: first }));
+    await post(restart ? startServer() : app, activity({ senderId: second }));
 
     expect(mockUsers.map((u) => u.username)).toEqual([sha256Username(first), sha256Username(second)]);
-    const [firstSender, secondSender] = storedSenders();
-    expect(firstSender).not.toBe(secondSender);
+    expect(mockUsers).toHaveLength(2);
+    const senders = storedSenders();
+    expect(senders).toEqual([mockUsers[0].id, mockUsers[1].id]);
+    expect(senders[0]).not.toBe(senders[1]);
   });
 
   it('gives the same sender the same account again after a restart', async () => {
