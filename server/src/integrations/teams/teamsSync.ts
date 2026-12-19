@@ -2,6 +2,7 @@ import prisma from '../../lib/prisma';
 import { logger } from '../../utils/logger';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../../utils/validation';
 import { getChannelMapping, resolveTrilogueUser } from './teamsMapping';
+import { isUniqueViolation } from './uniqueViolation';
 
 // Bot Framework never retries a 200, so an over-long Teams text is cut to the
 // shared message bound instead of refused: the stored string ends with the
@@ -29,6 +30,24 @@ function sameTenant(registered: unknown, received: unknown): boolean {
   return a !== '' && a === b;
 }
 
+// The received tenant id is request data and reaches the log (behind the
+// webhook secret): control and format characters, which include every line
+// break, are replaced and the value is cut, so it can neither forge a log line
+// nor flood one. A value that is not a non-empty string is described, never
+// printed.
+const MAX_LOGGED_TENANT_LENGTH = 64;
+
+function describeReceivedTenant(received: unknown): string {
+  if (typeof received !== 'string') return `the activity carried a tenant id of type ${typeof received}`;
+  const printable = received.trim().replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
+  if (printable === '') return 'the activity carried no tenant id';
+  const chars = Array.from(printable);
+  const bounded = chars.length > MAX_LOGGED_TENANT_LENGTH
+    ? `${chars.slice(0, MAX_LOGGED_TENANT_LENGTH).join('')}...`
+    : printable;
+  return `received tenant id "${bounded}"`;
+}
+
 export async function handleTeamsMessage(activity: {
   channelId: string;
   from: { id: string; name: string };
@@ -44,7 +63,9 @@ export async function handleTeamsMessage(activity: {
     return;
   }
   if (!sameTenant(mapping.teamsTenantId, activity.tenantId)) {
-    logger.warn(`[teams] Tenant of the activity does not match the tenant registered for Teams channel ${activity.channelId}: activity refused`);
+    logger.warn(
+      `[teams] Tenant of the activity does not match the tenant registered for Teams channel ${activity.channelId}: ${describeReceivedTenant(activity.tenantId)}: activity refused`,
+    );
     return;
   }
   if (typeof activity.from?.id !== 'string' || activity.from.id.trim() === '') {
@@ -54,14 +75,28 @@ export async function handleTeamsMessage(activity: {
   const roomId = mapping.trilogueRoomId;
 
   const senderId = await resolveTrilogueUser(activity.from.id, activity.from.name);
+  if (senderId === null) {
+    logger.warn(`[teams] The account stored under the guest name of the sender of Teams channel ${activity.channelId} is not a guest account: activity refused`);
+    return;
+  }
 
   const participation = await prisma.roomParticipant.findUnique({
     where: { userId_roomId: { userId: senderId, roomId } },
   });
   if (!participation) {
-    await prisma.roomParticipant.create({
-      data: { userId: senderId, roomId, role: 'MEMBER' },
-    });
+    try {
+      await prisma.roomParticipant.create({
+        data: { userId: senderId, roomId, role: 'MEMBER' },
+      });
+    } catch (err) {
+      // Parallel first messages of one sender all see no participation: the
+      // unique (user, room) pair decides and the loser uses the row that won.
+      if (!isUniqueViolation(err, ['userId', 'roomId'])) throw err;
+      const winner = await prisma.roomParticipant.findUnique({
+        where: { userId_roomId: { userId: senderId, roomId } },
+      });
+      if (!winner) throw err;
+    }
   }
 
   // message-writer: bounded here (boundTeamsText cuts the caller text to the shared bound)

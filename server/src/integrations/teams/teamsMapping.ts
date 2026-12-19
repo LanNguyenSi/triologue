@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import prisma from '../../lib/prisma';
 import { logger } from '../../utils/logger';
+import { isUniqueViolation } from './uniqueViolation';
 
 export interface TeamsChannelMapping {
   teamsChannelId: string;
@@ -42,32 +43,61 @@ function guestUsername(teamsUserId: string): string {
   return `teams_${crypto.createHash('sha256').update(teamsUserId, 'utf8').digest('hex')}`;
 }
 
-export async function resolveTrilogueUser(teamsUserId: string, teamsDisplayName: string): Promise<string> {
+// An account stored under the guest name is used only when it is a guest as
+// this module creates them: a HUMAN without a password hash. Anything else is
+// never used and never modified by a Teams message.
+async function findGuest(username: string): Promise<{ id: string } | 'not-a-guest' | null> {
+  const row = await prisma.user.findFirst({
+    where: { username },
+    select: { id: true, userType: true, passwordHash: true },
+  });
+  if (!row) return null;
+  if (row.userType !== 'HUMAN' || (row.passwordHash !== null && row.passwordHash !== undefined)) {
+    return 'not-a-guest';
+  }
+  return { id: row.id };
+}
+
+// Returns the id of the guest for a Teams user, or null when the account that
+// holds the guest name is not a guest (the caller refuses the activity).
+// Several first messages of one sender arrive in parallel: the unique username
+// decides, the loser of the insert uses the row that won. The cache is filled
+// only with an id read from a stored guest.
+export async function resolveTrilogueUser(teamsUserId: string, teamsDisplayName: string): Promise<string | null> {
   const cached = userMappings.get(teamsUserId);
   if (cached) return cached;
 
   const username = guestUsername(teamsUserId);
-  const existing = await prisma.user.findFirst({
-    where: { username },
-    select: { id: true },
-  });
-
+  const existing = await findGuest(username);
+  if (existing === 'not-a-guest') return null;
   if (existing) {
     userMappings.set(teamsUserId, existing.id);
     return existing.id;
   }
 
-  const guest = await prisma.user.create({
-    data: {
-      username,
-      displayName: teamsDisplayName || 'Teams User',
-      userType: 'HUMAN',
-      isActive: true,
-      canTriggerAI: false,
-    },
-  });
+  try {
+    const guest = await prisma.user.create({
+      data: {
+        username,
+        displayName: teamsDisplayName || 'Teams User',
+        userType: 'HUMAN',
+        isActive: true,
+        canTriggerAI: false,
+      },
+      select: { id: true },
+    });
+    userMappings.set(teamsUserId, guest.id);
+    logger.info(`[teams] Created guest user for Teams user ${teamsDisplayName}: ${guest.id}`);
+    return guest.id;
+  } catch (err) {
+    if (!isUniqueViolation(err, ['username'])) throw err;
+  }
 
-  userMappings.set(teamsUserId, guest.id);
-  logger.info(`[teams] Created guest user for Teams user ${teamsDisplayName}: ${guest.id}`);
-  return guest.id;
+  const winner = await findGuest(username);
+  if (winner === 'not-a-guest') return null;
+  if (!winner) {
+    throw new Error('[teams] Guest user insert lost a race on the username but no row was found');
+  }
+  userMappings.set(teamsUserId, winner.id);
+  return winner.id;
 }

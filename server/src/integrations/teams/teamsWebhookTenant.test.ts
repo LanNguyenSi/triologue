@@ -16,6 +16,15 @@
  *     without the AI flag and without a password, and is found again after a
  *     restart (a fresh module load: empty in-memory cache)
  *   - an account with the old 12-character name is never adopted
+ *   - parallel first messages of one sender are all stored under one guest and
+ *     one room participation: the mock models the unique constraints as P2002
+ *     and holds the parallel requests at the lookups, so the race happens in
+ *     every run (what Postgres and Prisma really do is checked by
+ *     teamsGuestRace.db.test.ts)
+ *   - an account stored under the guest name that is not a guest is refused
+ *     and never modified
+ *   - the tenant warning names the channel and the received tenant id, bounded
+ *     and without control characters
  */
 
 import crypto from 'crypto';
@@ -26,22 +35,65 @@ type UserRow = { id: string; username: string; [key: string]: unknown };
 // The users table behind the prisma mock survives a module reload, as the
 // database survives a restart of the server.
 const mockUsers: UserRow[] = [];
+const mockParticipants: Array<{ userId: string; roomId: string; role: string }> = [];
+const mockRoom = { messageCount: 0 };
+
+// A request that reaches a held lookup waits until `parties` requests are
+// there, after it has read: all of them then see the same state and the insert
+// race happens in every run. The timeout only keeps a request that never
+// arrives from hanging the case.
+interface Hold { parties: number; arrived: number; release: () => void; gate: Promise<void>; timer: NodeJS.Timeout }
+const mockHolds: Record<string, Hold | undefined> = {};
+async function mockPassHold(point: string): Promise<void> {
+  const hold = mockHolds[point];
+  if (!hold) return;
+  hold.arrived += 1;
+  if (hold.arrived >= hold.parties) hold.release();
+  await hold.gate;
+}
+
+const mockUniqueViolation = (target: string[]) =>
+  Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target } });
 
 const mockPrisma = {
   user: {
     findFirst: jest.fn(async ({ where }: { where: { username: string } }) => {
       const row = mockUsers.find((u) => u.username === where.username);
-      return row ? { id: row.id } : null;
+      // What the select asks for: the id and what tells a guest from another account.
+      const found = row ? { id: row.id, userType: row.userType, passwordHash: row.passwordHash ?? null } : null;
+      await mockPassHold('guestLookup');
+      return found;
     }),
     create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      if (mockUsers.some((u) => u.username === data.username)) throw mockUniqueViolation(['username']);
       const row = { ...data, id: `user-${mockUsers.length + 1}` } as UserRow;
       mockUsers.push(row);
       return row;
     }),
   },
-  roomParticipant: { findUnique: jest.fn(), create: jest.fn() },
+  roomParticipant: {
+    findUnique: jest.fn(async ({ where }: { where: { userId_roomId: { userId: string; roomId: string } } }) => {
+      const { userId, roomId } = where.userId_roomId;
+      const found = mockParticipants.find((p) => p.userId === userId && p.roomId === roomId) ?? null;
+      await mockPassHold('participationLookup');
+      return found;
+    }),
+    create: jest.fn(async ({ data }: { data: { userId: string; roomId: string; role: string } }) => {
+      if (mockParticipants.some((p) => p.userId === data.userId && p.roomId === data.roomId)) {
+        throw mockUniqueViolation(['userId', 'roomId']);
+      }
+      mockParticipants.push({ ...data });
+      return {};
+    }),
+  },
   message: { create: jest.fn() },
-  room: { update: jest.fn(), findUnique: jest.fn() },
+  room: {
+    update: jest.fn(async ({ data }: { data: { messageCount: { increment: number } } }) => {
+      mockRoom.messageCount += data.messageCount.increment;
+      return {};
+    }),
+    findUnique: jest.fn(),
+  },
 };
 
 const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -101,6 +153,12 @@ const writes = () => [
   mockPrisma.room.update,
 ];
 const storedSenders = () => mockPrisma.message.create.mock.calls.map((c) => c[0].data.senderId);
+const holdAt = (point: string, parties: number) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const timer = setTimeout(release, 3000);
+  mockHolds[point] = { parties, arrived: 0, gate, timer, release: () => { clearTimeout(timer); release(); } };
+};
 const warnings = () => mockLogger.warn.mock.calls.map((c) => String(c[0]));
 
 const originalSecret = process.env.TEAMS_BOT_SECRET;
@@ -108,11 +166,14 @@ const originalSecret = process.env.TEAMS_BOT_SECRET;
 beforeEach(() => {
   process.env.TEAMS_BOT_SECRET = SECRET;
   mockUsers.length = 0;
+  mockParticipants.length = 0;
+  mockRoom.messageCount = 0;
+  for (const point of Object.keys(mockHolds)) {
+    clearTimeout(mockHolds[point]?.timer);
+    delete mockHolds[point];
+  }
   jest.clearAllMocks();
-  mockPrisma.roomParticipant.findUnique.mockResolvedValue(null);
-  mockPrisma.roomParticipant.create.mockResolvedValue({});
   mockPrisma.message.create.mockResolvedValue({ id: 'msg-1' });
-  mockPrisma.room.update.mockResolvedValue({});
 });
 
 afterAll(() => {
@@ -153,6 +214,52 @@ describe('Teams webhook: tenant of the channel mapping', () => {
     for (const write of writes()) expect(write).not.toHaveBeenCalled();
     expect(warnings()).toHaveLength(1);
     expect(warnings()[0]).toContain('No mapping');
+  });
+
+  const LONG_TENANT = `${'f'.repeat(500)}-tail`;
+  it.each([
+    ['a different tenant', 'cccccccc-0000-1111-2222-dddddddddddd', 'received tenant id "cccccccc-0000-1111-2222-dddddddddddd"'],
+    ['a different tenant with surrounding whitespace', '  cccccccc-0000  ', 'received tenant id "cccccccc-0000"'],
+    ['no tenant in the activity', undefined, 'the activity carried no tenant id'],
+    ['an empty tenant', '', 'the activity carried no tenant id'],
+    ['a blank tenant', '   ', 'the activity carried no tenant id'],
+    ['a tenant that is not a string', 12345, 'a tenant id of type number'],
+  ])('names the channel and the received tenant in the warning for %s', async (_label, tenant, expected) => {
+    await post(startServer(), activity({ tenant }));
+
+    const logged = warnings();
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(`Teams channel ${CHANNEL}`);
+    expect(logged[0]).toContain(expected);
+    expect(logged[0]).not.toContain(TEXT);
+    expect(logged[0]).not.toContain('Tester');
+    expect(logged[0]).not.toContain(SECRET);
+  });
+
+  it.each([
+    ['a line break', 'aaaa\nSECOND-LINE', 'aaaa?SECOND-LINE'],
+    ['a carriage return and a tab', 'bbbb\r\tnext', 'bbbb??next'],
+    ['an escape character and a NUL', 'cc\u001b[31mcc\u0000', 'cc?[31mcc?'],
+    ['a Unicode line separator and a bidi override', 'dd\u2028dd\u202Edd', 'dd?dd?dd'],
+    ['a line break inside whitespace', ' \n eeee \n ', 'eeee'],
+  ])('keeps control characters out of the received tenant in the warning: %s', async (_label, tenant, shown) => {
+    await post(startServer(), activity({ tenant }));
+
+    const logged = warnings();
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(`received tenant id "${shown}"`);
+    // eslint-disable-next-line no-control-regex
+    expect(logged[0]).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202e]/);
+  });
+
+  it('cuts a very long received tenant in the warning', async () => {
+    await post(startServer(), activity({ tenant: LONG_TENANT }));
+
+    const logged = warnings();
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(`received tenant id "${'f'.repeat(64)}..."`);
+    expect(logged[0]).not.toContain('f'.repeat(65));
+    expect(logged[0].length).toBeLessThan(300);
   });
 
   it.each([
@@ -269,5 +376,231 @@ describe('Teams webhook: guest accounts', () => {
     expect(mockUsers[0]).toEqual(legacy);
     expect(mockUsers[1].username).toBe(sha256Username(id));
     expect(mockUsers[1].canTriggerAI).toBe(false);
+  });
+});
+
+describe('Teams webhook: parallel first messages of one sender', () => {
+  const SENDER = 'teams-racer-1';
+  const PARALLEL = 4;
+  const guestRow = (over: Record<string, unknown> = {}): UserRow => ({
+    id: 'existing-guest',
+    username: sha256Username(SENDER),
+    userType: 'HUMAN',
+    passwordHash: null,
+    canTriggerAI: false,
+    ...over,
+  });
+  const postParallel = (app: unknown, count = PARALLEL) =>
+    Promise.all(Array.from({ length: count }, () => post(app, activity({ senderId: SENDER }))));
+
+  it('stores every message under one guest when the sender is unknown to all of them', async () => {
+    holdAt('guestLookup', PARALLEL);
+
+    const responses = await postParallel(startServer());
+
+    expect(responses.map((r) => r.status)).toEqual(Array(PARALLEL).fill(200));
+    expect(mockUsers).toHaveLength(1);
+    expect(mockPrisma.message.create).toHaveBeenCalledTimes(PARALLEL);
+    expect(storedSenders()).toEqual(Array(PARALLEL).fill(mockUsers[0].id));
+    expect(mockParticipants).toEqual([{ userId: mockUsers[0].id, roomId: ROOM, role: 'MEMBER' }]);
+    expect(mockRoom.messageCount).toBe(PARALLEL);
+    expect(mockLogger.error).not.toHaveBeenCalled();
+  });
+
+  it('stores every message once under the existing guest who is not in the room yet', async () => {
+    mockUsers.push(guestRow());
+    holdAt('participationLookup', PARALLEL);
+
+    const responses = await postParallel(startServer());
+
+    expect(responses.map((r) => r.status)).toEqual(Array(PARALLEL).fill(200));
+    expect(mockUsers).toHaveLength(1);
+    expect(storedSenders()).toEqual(Array(PARALLEL).fill('existing-guest'));
+    expect(mockParticipants).toEqual([{ userId: 'existing-guest', roomId: ROOM, role: 'MEMBER' }]);
+    expect(mockRoom.messageCount).toBe(PARALLEL);
+    expect(mockLogger.error).not.toHaveBeenCalled();
+  });
+
+  // After the race the sender has one stored guest: later messages are stored
+  // under it, in the running server and after a restart.
+  it.each([
+    ['in the running server', false],
+    ['after a restart', true],
+  ])('stores a later message under the guest that won the race, %s', async (_label, restart) => {
+    holdAt('guestLookup', PARALLEL);
+    const app = startServer();
+    await postParallel(app);
+    delete mockHolds.guestLookup;
+
+    const res = await post(restart ? startServer() : app, activity({ senderId: SENDER }));
+
+    expect(res.status).toBe(200);
+    expect(mockUsers).toHaveLength(1);
+    expect(storedSenders()).toEqual(Array(PARALLEL + 1).fill(mockUsers[0].id));
+    expect(mockRoom.messageCount).toBe(PARALLEL + 1);
+  });
+
+  // Anything but the unique violation of the expected constraint is not a lost
+  // race: nothing is stored and the webhook logs it.
+  it.each([
+    [
+      'the guest insert fails for another reason',
+      () => mockPrisma.user.create.mockRejectedValueOnce(new Error('connection lost')),
+      'connection lost',
+    ],
+    [
+      'the guest insert violates another unique constraint',
+      () => mockPrisma.user.create.mockRejectedValueOnce(mockUniqueViolation(['email'])),
+      'Unique constraint failed',
+    ],
+    [
+      'the guest insert loses a race but no guest is found afterwards',
+      () => mockPrisma.user.create.mockRejectedValueOnce(mockUniqueViolation(['username'])),
+      'no row was found',
+    ],
+    [
+      'the participation insert fails for another reason',
+      () => mockPrisma.roomParticipant.create.mockRejectedValueOnce(new Error('connection lost')),
+      'connection lost',
+    ],
+    [
+      'the participation insert violates another unique constraint',
+      () => mockPrisma.roomParticipant.create.mockRejectedValueOnce(mockUniqueViolation(['id'])),
+      'Unique constraint failed',
+    ],
+    [
+      'the participation insert loses a race but no participation is found afterwards',
+      () => mockPrisma.roomParticipant.create.mockRejectedValueOnce(mockUniqueViolation(['userId', 'roomId'])),
+      'Unique constraint failed',
+    ],
+    // The row that would make an error look like a lost race is there, but
+    // the error is not the unique violation of the expected constraint.
+    [
+      'the guest insert fails for another reason although a guest exists',
+      () => mockPrisma.user.create.mockImplementationOnce(async () => {
+        mockUsers.push(guestRow());
+        throw new Error('connection lost');
+      }),
+      'connection lost',
+    ],
+    [
+      'the guest insert fails with another error code on the username',
+      () => mockPrisma.user.create.mockImplementationOnce(async () => {
+        mockUsers.push(guestRow());
+        throw Object.assign(new Error('foreign key failed'), { code: 'P2003', meta: { target: ['username'] } });
+      }),
+      'foreign key failed',
+    ],
+    [
+      'the guest insert violates another unique constraint although a guest exists',
+      () => mockPrisma.user.create.mockImplementationOnce(async () => {
+        mockUsers.push(guestRow());
+        throw mockUniqueViolation(['email']);
+      }),
+      'Unique constraint failed',
+    ],
+    [
+      'the participation insert fails for another reason although a participation exists',
+      () => mockPrisma.roomParticipant.create.mockImplementationOnce(async () => {
+        mockParticipants.push({ userId: 'user-1', roomId: ROOM, role: 'MEMBER' });
+        throw new Error('connection lost');
+      }),
+      'connection lost',
+    ],
+    [
+      'the participation insert fails with another error code on the pair',
+      () => mockPrisma.roomParticipant.create.mockImplementationOnce(async () => {
+        mockParticipants.push({ userId: 'user-1', roomId: ROOM, role: 'MEMBER' });
+        throw Object.assign(new Error('foreign key failed'), { code: 'P2003', meta: { target: ['userId', 'roomId'] } });
+      }),
+      'foreign key failed',
+    ],
+    [
+      'the participation insert violates a unique constraint on the user alone although a participation exists',
+      () => mockPrisma.roomParticipant.create.mockImplementationOnce(async () => {
+        mockParticipants.push({ userId: 'user-1', roomId: ROOM, role: 'MEMBER' });
+        throw mockUniqueViolation(['userId']);
+      }),
+      'Unique constraint failed',
+    ],
+  ])('stores nothing and logs the error when %s', async (_label, fail, logged) => {
+    fail();
+
+    const res = await post(startServer(), activity({ senderId: SENDER }));
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.message.create).not.toHaveBeenCalled();
+    expect(mockPrisma.room.update).not.toHaveBeenCalled();
+    expect(mockLogger.error).toHaveBeenCalledTimes(1);
+    expect(String(mockLogger.error.mock.calls[0][1])).toContain(logged);
+  });
+
+  it('creates the guest on the next message after a failed creation', async () => {
+    mockPrisma.user.create.mockRejectedValueOnce(new Error('connection lost'));
+    const app = startServer();
+
+    await post(app, activity({ senderId: SENDER }));
+    const res = await post(app, activity({ senderId: SENDER }));
+
+    expect(res.status).toBe(200);
+    expect(mockUsers).toHaveLength(1);
+    expect(storedSenders()).toEqual([mockUsers[0].id]);
+  });
+});
+
+describe('Teams webhook: an account that holds the guest name', () => {
+  const SENDER = 'teams-squatter-1';
+  const squatter = (over: Record<string, unknown>): UserRow => ({
+    id: 'squatter',
+    username: sha256Username(SENDER),
+    displayName: 'Existing account',
+    userType: 'HUMAN',
+    passwordHash: null,
+    canTriggerAI: true,
+    ...over,
+  });
+
+  it.each([
+    ['an AI account', { userType: 'AI' }],
+    ['a human account with a password hash', { passwordHash: '$2a$12$abcdefghijklmnopqrstuv' }],
+    ['an AI account with a password hash', { userType: 'AI', passwordHash: 'x' }],
+  ])('refuses the message with a warning and writes nothing when it is %s', async (_label, over) => {
+    const row = squatter(over);
+    mockUsers.push({ ...row });
+    const app = startServer();
+
+    const first = await post(app, activity({ senderId: SENDER }));
+    const second = await post(app, activity({ senderId: SENDER }));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    expect(mockUsers).toEqual([row]);
+    expect(mockParticipants).toHaveLength(0);
+    const logged = warnings();
+    expect(logged).toHaveLength(2);
+    expect(logged[0]).toContain('is not a guest account');
+    expect(logged[0]).toContain(CHANNEL);
+    expect(logged[0]).not.toContain(TEXT);
+    expect(logged[0]).not.toContain(sha256Username(SENDER));
+  });
+
+  it('refuses the message when the account that won the guest insert race is not a guest', async () => {
+    const row = squatter({ userType: 'AI' });
+    // The account appears between the first lookup and the insert.
+    mockPrisma.user.findFirst.mockImplementationOnce(async () => null);
+    mockPrisma.user.create.mockImplementationOnce(async () => {
+      mockUsers.push({ ...row });
+      throw mockUniqueViolation(['username']);
+    });
+
+    const res = await post(startServer(), activity({ senderId: SENDER }));
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.message.create).not.toHaveBeenCalled();
+    expect(mockPrisma.roomParticipant.create).not.toHaveBeenCalled();
+    expect(mockUsers).toEqual([row]);
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]).toContain('is not a guest account');
   });
 });
