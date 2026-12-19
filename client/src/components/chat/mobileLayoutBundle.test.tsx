@@ -13,6 +13,7 @@ import inboxSource from "../../pages/InboxPage.tsx?raw";
 import { MessageItem } from "./MessageItem";
 import { LanguageProvider } from "../../contexts/LanguageContext";
 import { ThemeProvider } from "../../contexts/ThemeContext";
+import { useAuthStore } from "../../stores/authStore";
 import type { Message } from "../../types/chat";
 
 afterEach(() => {
@@ -54,6 +55,77 @@ describe("chat message header does not break name or time mid-word", () => {
     expect(actions.className).toContain("shrink-0");
     // Touch visibility from the earlier fix stays.
     expect(actions.className).toContain("[@media(hover:none)]:opacity-100");
+  });
+
+  it("keeps the actions out of the name row: one set, in the reaction row with the add button", () => {
+    const { container } = render(
+      <LanguageProvider>
+        <ThemeProvider>
+          <MessageItem message={message} isGrouped={false} canPin={false} />
+        </ThemeProvider>
+      </LanguageProvider>,
+    );
+    const nameRow = screen.getByText(message.sender.displayName).parentElement as HTMLElement;
+    // The actions wrapper (a div) and the add-reaction button are the two
+    // tab-managed elements of a row.
+    const actions = container.querySelectorAll("div[data-tab-managed]");
+    expect(actions).toHaveLength(1);
+    expect(nameRow.contains(actions[0])).toBe(false);
+    const addReaction = container.querySelector("button[data-tab-managed]") as HTMLElement;
+    expect(actions[0].parentElement).toBe(addReaction.parentElement);
+    // From md the set is placed at the right of the header and the header
+    // reserves its width, so a long name cannot run under it.
+    expect(actions[0].className).toContain("md:absolute");
+    expect(nameRow.className).toContain("md:pr-(--message-actions-width)");
+  });
+
+  it.each([
+    { name: "copy only", own: false, canPin: false, thread: false, buttons: 1 },
+    { name: "thread", own: false, canPin: false, thread: true, buttons: 2 },
+    { name: "pin", own: false, canPin: true, thread: false, buttons: 2 },
+    { name: "delete (own message)", own: true, canPin: false, thread: false, buttons: 2 },
+    { name: "all four", own: true, canPin: true, thread: true, buttons: 4 },
+  ])("the header reserves the width of the buttons present: $name", ({ own, canPin, thread, buttons }) => {
+    const previousUser = useAuthStore.getState().user;
+    useAuthStore.setState({
+      user: { id: own ? message.sender.id : "someone-else", isAdmin: false } as typeof previousUser,
+    });
+    try {
+      const { container } = render(
+        <LanguageProvider>
+          <ThemeProvider>
+            <MessageItem
+              message={message}
+              isGrouped={false}
+              canPin={canPin}
+              onReplyInThread={thread ? () => undefined : undefined}
+            />
+          </ThemeProvider>
+        </LanguageProvider>,
+      );
+      expect(container.querySelectorAll("div[data-tab-managed] button")).toHaveLength(buttons);
+      const nameRow = screen.getByText(message.sender.displayName).parentElement as HTMLElement;
+      // 24 px per button, 2 px between two buttons, 8 px header gap.
+      expect(nameRow.style.getPropertyValue("--message-actions-width")).toBe(
+        `${buttons * 24 + (buttons - 1) * 2 + 8}px`,
+      );
+    } finally {
+      useAuthStore.setState({ user: previousUser });
+    }
+  });
+
+  it("a grouped row renders one action set, in its own row, not in the reaction row", () => {
+    const { container } = render(
+      <LanguageProvider>
+        <ThemeProvider>
+          <MessageItem message={message} isGrouped canPin={false} />
+        </ThemeProvider>
+      </LanguageProvider>,
+    );
+    const actions = container.querySelectorAll("div[data-tab-managed]");
+    expect(actions).toHaveLength(1);
+    const addReaction = container.querySelector("button[data-tab-managed]") as HTMLElement;
+    expect(actions[0].parentElement).not.toBe(addReaction.parentElement);
   });
 });
 

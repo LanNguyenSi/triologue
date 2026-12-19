@@ -192,8 +192,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <div className="flex items-center justify-between px-3 py-3">
         <Link to="/" className="flex items-center gap-2 hover:opacity-80 transition-opacity">
           <BrandMark className="w-5 h-5" />
-          <span className="font-bold text-sm">OpenTriologue</span>
+          <span className="font-bold text-sm whitespace-nowrap">OpenTriologue</span>
         </Link>
+        {/* The one desktop bell. The off-canvas mobile sidebar has none: the
+            mobile top bar carries it below md. */}
+        {!isMobile && <NotificationCenter panelAlign="left" />}
         {isMobile && (
           <button
             onClick={(e) => { e.stopPropagation(); e.preventDefault(); setOpen(false); }}
@@ -252,7 +255,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </button>
         <BrandMark className="w-4 h-4 ml-2" />
         <span className={`ml-1.5 text-sm font-medium truncate flex-1 ${isDark ? 'text-white' : 'text-gray-900'}`}>OpenTriologue</span>
-        <NotificationCenter mode="inline" />
+        <NotificationCenter />
       </header>
 
       {/* Desktop + Content row */}

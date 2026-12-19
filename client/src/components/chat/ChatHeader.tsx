@@ -6,7 +6,6 @@ import { useAuthStore } from "../../stores/authStore";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { InvitePopup } from "./InvitePopup";
 import { useNotificationStore } from "../../stores/notificationStore";
-import { NotificationCenter } from "../ui/NotificationCenter";
 import { useChatStore } from "../../stores/chatStore";
 import { useSocketStore } from "../../stores/socketStore";
 import { apiClient } from "../../lib/apiClient";
@@ -260,7 +259,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({ room, onToggleUserList, 
           )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <NotificationCenter mode="inline" className="hidden md:block" />
           {canExport && (
             <div className="relative group">
               <button

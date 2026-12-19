@@ -85,7 +85,7 @@ vi.mock("../stores/pluginStore", () => ({
 
 vi.mock("../stores/notificationStore", () => ({
   useNotificationStore: (selector: (state: unknown) => unknown) =>
-    selector({ items: [], add: vi.fn(() => "notif-1") }),
+    selector({ items: [], add: vi.fn(() => "notif-1"), markAllRead: vi.fn() }),
 }));
 
 vi.mock("../hooks/usePendingApprovals", () => ({
@@ -274,5 +274,39 @@ describe("AppShell delete-room dialog keyboard behavior (RTL)", () => {
     // page until a full reload).
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe("AppShell notification bell (RTL)", () => {
+  it("has one bell per breakpoint: the sidebar brand row from md, the top bar below, none in the drawer", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <AppShell>
+          <div>page content</div>
+        </AppShell>
+      </MemoryRouter>,
+    );
+
+    const bells = screen.getAllByTitle("notifications.open");
+    expect(bells).toHaveLength(2);
+    const topBar = container.querySelector("header.md\\:hidden") as HTMLElement;
+    const desktopSidebar = container.querySelector("aside.md\\:flex") as HTMLElement;
+    const drawer = container.querySelector("aside.fixed.left-0") as HTMLElement;
+    expect(topBar.contains(bells[0])).toBe(true);
+    expect(desktopSidebar.contains(bells[1])).toBe(true);
+    expect(drawer.contains(bells[0])).toBe(false);
+    expect(drawer.contains(bells[1])).toBe(false);
+    // Next to the brand link, in the same row.
+    const brand = desktopSidebar.querySelector('a[href="/"]') as HTMLElement;
+    expect(brand.parentElement?.contains(bells[1])).toBe(true);
+
+    // Opens a panel that is inside the page and closes on an outside click.
+    fireEvent.click(bells[1]);
+    const panel = screen.getByText("notifications.title").closest("div.absolute") as HTMLElement;
+    // The sidebar is 192 px wide: the panel opens toward the right, away from the left screen edge.
+    expect(panel.className).toContain("left-0");
+    expect(panel.className).not.toContain("right-0");
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText("notifications.title")).toBeNull();
   });
 });

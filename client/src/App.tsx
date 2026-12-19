@@ -44,7 +44,6 @@ import { FilesPage } from "./pages/FilesPage";
 import { LoadingSpinner } from "./components/ui/LoadingSpinner";
 import { BrandMark } from "./components/ui/BrandMark";
 import { Button } from "./components/ui/primitives/Button";
-import { NotificationCenter } from "./components/ui/NotificationCenter";
 import { useNotificationStore } from "./stores/notificationStore";
 
 // Error Boundary — prevents black screen on React crashes
@@ -296,9 +295,6 @@ function AppContent() {
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </AppShell>
-          {user && (
-            <NotificationCenter className="hidden md:block" hideInChat />
-          )}
         </Router>
 
         <Toaster

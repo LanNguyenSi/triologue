@@ -1,4 +1,5 @@
 import React from "react";
+import { BellIcon } from "@heroicons/react/24/outline";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { ApprovalRequestPayload } from "../../types/chat";
@@ -19,7 +20,7 @@ export const SystemMessageBanner: React.FC<{ content: string }> = ({ content }) 
           ? 'bg-amber-900/20 border-amber-700/40 text-amber-200'
           : 'bg-amber-50 border-amber-200 text-amber-800'
       }`}>
-        <span>🔔</span>
+        <BellIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span className="flex-1">
           {t('approvals.banner.waiting')}:{' '}
           <span className="font-mono text-xs">{p.connectorId}/{p.actionId}</span>
@@ -44,7 +45,8 @@ export const SystemMessageBanner: React.FC<{ content: string }> = ({ content }) 
         ? 'bg-gray-800/50 border-gray-700/40 text-gray-400'
         : 'bg-gray-50 border-gray-200 text-gray-500'
     }`}>
-      🔔 {content}
+      <BellIcon className="inline-block w-3.5 h-3.5 align-text-bottom mr-1" aria-hidden="true" />
+      {content}
     </div>
   );
 };

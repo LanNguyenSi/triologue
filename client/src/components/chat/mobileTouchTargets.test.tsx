@@ -134,7 +134,6 @@ describe("ChatHeader icon buttons mobile touch targets", () => {
     vi.doMock("../../stores/socketStore", () => ({
       useSocketStore: (s: (state: { isConnected: boolean }) => unknown) => s({ isConnected: true }),
     }));
-    vi.doMock("../ui/NotificationCenter", () => ({ NotificationCenter: () => null }));
     vi.doMock("./InvitePopup", () => ({ InvitePopup: () => null }));
     const [{ ChatHeader }, { LanguageProvider: LP }] = await Promise.all([
       import("./ChatHeader"),

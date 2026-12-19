@@ -130,7 +130,7 @@ describe('NotificationCenter message escaping', () => {
     storeState.items = [
       { id: 'l1', title: 'Heads up', message, type: 'info', createdAt: Date.now(), read: false, source: 'local' },
     ];
-    const utils = render(<MemoryRouter><NotificationCenter mode="inline" /></MemoryRouter>);
+    const utils = render(<MemoryRouter><NotificationCenter /></MemoryRouter>);
     fireEvent.click(screen.getByTitle('notifications.open'));
     return utils;
   }

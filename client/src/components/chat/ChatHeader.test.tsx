@@ -49,9 +49,6 @@ function mountChatHeader(apiClientMock: ReturnType<typeof vi.fn>) {
     useSocketStore: (selector: (state: { isConnected: boolean }) => unknown) =>
       selector({ isConnected: true }),
   }));
-  vi.doMock("../ui/NotificationCenter", () => ({
-    NotificationCenter: () => null,
-  }));
   vi.doMock("./InvitePopup", () => ({ InvitePopup: () => null }));
 
   return Promise.all([
