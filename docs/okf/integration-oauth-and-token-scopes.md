@@ -3,7 +3,7 @@ type: module
 title: Integration OAuth and token scopes, from the start route to each token consumer
 description: The only OAuth start route is the per-user one; its in-memory state nonce carries the user to the callback under /api/admin, which honours it only for the browser that holds the flow's binding cookie (and whose start was itself bound to the minting browser) and then stores a user-mode IntegrationToken keyed by provider and scope key (graph, jira). Every consumer reads the caller's own row (getTokenForUser, or resolveToken, which only delegates to it); no tenant-wide row is ever read and no current route writes one. The Microsoft refresh uses the tenant in the row's tenantId column. No code reads the teams scope key, Teams channel mappings live in memory, and nothing posts to Teams.
 tags: [integrations, oauth, connectors, teams, sharepoint, jira]
-timestamp: 2026-12-15T09:30:24Z
+timestamp: 2026-12-19T07:10:30Z
 sources:
   - server/src/services/integrationOAuth.ts
   - server/src/routes/integrations.ts
@@ -39,12 +39,12 @@ The provider-side setup (app registration, redirect URI, consent) is in [AZURE_A
 
 ## How a token row is keyed
 
-`storeToken` writes one `IntegrationToken` per `(provider, scope, tenantId, userId)`: a personal token goes through `upsert` on that unique key (`server/src/services/tokenManager.ts:188-189#"provider_scope_tenantId_userId"`); a tenant-wide token (`userId` null) uses a serializable find-then-write, because Postgres treats NULLs as distinct in the unique index (`server/src/services/tokenManager.ts:138#"if (userId === null)"`). `tenantId` defaults to `default` (`server/src/services/tokenManager.ts:114#"tokens.tenantId || 'default'"`) and is set by the callback:
+`storeToken` writes one `IntegrationToken` per `(provider, scope, tenantId, userId)`: a personal token goes through `upsert` on that unique key (`server/src/services/tokenManager.ts:180-181#"provider_scope_tenantId_userId"`); a tenant-wide token (`userId` null) uses a serializable find-then-write, because Postgres treats NULLs as distinct in the unique index (`server/src/services/tokenManager.ts:130#"if (userId === null)"`). `tenantId` defaults to `default` (`server/src/services/tokenManager.ts:106#"tokens.tenantId || 'default'"`) and is set by the callback:
 
 - Microsoft: `MICROSOFT_TENANT_ID`, or `common` (`server/src/routes/admin.ts:370#"MICROSOFT_TENANT_ID"`).
 - Atlassian: the `id` (cloudId) of the first site in `accessible-resources`, or `default` when that call fails (`server/src/routes/admin.ts:433-435#"resources[0].id"`). Jira actions take `cloudId` as an input in their URL template (`server/src/connectors/definitions/jira.yaml:19#"{{cloudId}}"`), so the stored value does not pick the site a request goes to.
 
-No reader passes a `tenantId`, so lookups ignore it and take the caller's newest matching row (`server/src/services/tokenManager.ts:202-203#"orderBy: { createdAt: 'desc' }"`).
+No reader passes a `tenantId`, so lookups ignore it and take the caller's newest matching row (`server/src/services/tokenManager.ts:194-195#"orderBy: { createdAt: 'desc' }"`).
 
 ## Scope keys
 
@@ -60,7 +60,7 @@ Every Atlassian start requests the Jira scopes whatever the key. A connector YAM
 
 ## Who reads which rows
 
-`getTokenForUser` reads only the caller's rows (`server/src/services/tokenManager.ts:202#"where: { provider, scope, userId,"`). `resolveToken` returns that token when it has a `userId` and null otherwise; it has no tenant-wide fallback (`server/src/services/tokenManager.ts:227-228#"return getTokenForUser(provider, scope, userId, tenantId)"`). No code reads a row whose `userId` is null, and no current route writes one, so the chart has a single row set.
+`getTokenForUser` reads only the caller's rows (`server/src/services/tokenManager.ts:194#"where: { provider, scope, userId,"`). `resolveToken` returns that token when it has a `userId` and null otherwise; it has no tenant-wide fallback (`server/src/services/tokenManager.ts:219-220#"return getTokenForUser(provider, scope, userId, tenantId)"`). No code reads a row whose `userId` is null, and no current route writes one, so the chart has a single row set.
 
 ```mermaid
 flowchart TD
@@ -95,7 +95,7 @@ flowchart TD
 
 ## Refresh
 
-`getTokenForUser` refreshes an expired row inline, and `refreshExpiring` refreshes active rows that expire within ten minutes (see [secrets-and-encryption-keys.md](secrets-and-encryption-keys.md)). A failed refresh sets `status` `error` and adds `error` and `errorAt` to the metadata the row already has (`server/src/services/tokenManager.ts:312-313#"...base"`). The Microsoft refresh handler uses the tenant in the row's `tenantId` column, and `common` when the column is empty or holds the `default` placeholder (`server/src/services/tokenManager.ts:324#"token.tenantId !== 'default'"`); the callback stores the tenant there (`server/src/routes/admin.ts:392#"tenantId,"`), so a single-tenant app registration refreshes against its own tenant.
+`getTokenForUser` refreshes an expired row inline, and `refreshExpiring` refreshes active rows that expire within ten minutes (see [secrets-and-encryption-keys.md](secrets-and-encryption-keys.md)). A failed refresh sets `status` `error` and adds `error` and `errorAt` to the metadata the row already has (`server/src/services/tokenManager.ts:304-305#"...base"`). The Microsoft refresh handler uses the tenant in the row's `tenantId` column, and `common` when the column is empty or holds the `default` placeholder (`server/src/services/tokenManager.ts:316#"token.tenantId !== 'default'"`); the callback stores the tenant there (`server/src/routes/admin.ts:392#"tenantId,"`), so a single-tenant app registration refreshes against its own tenant.
 
 ## Teams
 
