@@ -2,10 +2,7 @@ import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
 import { logger } from '../utils/logger';
-
-const ALGORITHM = 'aes-256-gcm';
-const IV_LENGTH = 12;
-const AUTH_TAG_LENGTH = 16;
+import { gcmDecrypt, gcmEncrypt } from '../utils/gcm';
 
 type RefreshResponse = {
   accessToken: string;
@@ -33,24 +30,19 @@ function getIntegrationKey(): Buffer {
 }
 
 function encrypt(plaintext: string): string {
-  const key = getIntegrationKey();
-  const iv = crypto.randomBytes(IV_LENGTH);
-  const cipher = crypto.createCipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  return iv.toString('hex') + ':' + authTag.toString('hex') + ':' + encrypted.toString('hex');
+  const { iv, authTag, ciphertext } = gcmEncrypt(getIntegrationKey(), plaintext);
+  return iv.toString('hex') + ':' + authTag.toString('hex') + ':' + ciphertext.toString('hex');
 }
 
 function decrypt(ciphertext: string): string {
   const key = getIntegrationKey();
   const parts = ciphertext.split(':');
   if (parts.length !== 3) throw new Error('Invalid encrypted token format');
-  const iv = Buffer.from(parts[0], 'hex');
-  const authTag = Buffer.from(parts[1], 'hex');
-  const encrypted = Buffer.from(parts[2], 'hex');
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-  decipher.setAuthTag(authTag);
-  return decipher.update(encrypted, undefined, 'utf8') + decipher.final('utf8');
+  return gcmDecrypt(key, {
+    iv: Buffer.from(parts[0], 'hex'),
+    authTag: Buffer.from(parts[1], 'hex'),
+    ciphertext: Buffer.from(parts[2], 'hex'),
+  });
 }
 
 export interface OAuthTokens {

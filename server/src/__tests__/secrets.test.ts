@@ -56,6 +56,7 @@ import express from 'express';
 import request from './helpers/loopbackRequest';
 import prisma from '../lib/prisma';
 import secretsRouter from '../routes/secrets';
+import { decryptSecret } from '../utils/encryption';
 
 function buildApp() {
   const app = express();
@@ -183,8 +184,9 @@ describe('PUT /api/secrets/:id — ownership guard + encrypt-on-write', () => {
     expect(res.status).toBe(200);
     expect(capturedEncryptedValue).toBeDefined();
     expect(capturedEncryptedValue).not.toBe(plaintext);
-    // AES-CBC format: iv:cipher (two colon-separated hex chunks)
-    expect(capturedEncryptedValue).toContain(':');
+    // Versioned AES-GCM form, readable with the owner id as salt.
+    expect(capturedEncryptedValue).toMatch(/^v2:/);
+    expect(decryptSecret(capturedEncryptedValue as string, 'user-1')).toBe(plaintext);
   });
 });
 
@@ -241,7 +243,7 @@ describe('POST /api/secrets — encrypt-on-write', () => {
       },
     );
     const app = buildApp();
-    const plaintext = 'plaintext-secret-value';
+    const plaintext = 'plaintext-secret-välue 🔐';
 
     const res = await request(app)
       .post('/api/secrets')
@@ -250,7 +252,8 @@ describe('POST /api/secrets — encrypt-on-write', () => {
     expect(res.status).toBe(200);
     expect(capturedEncryptedValue).toBeDefined();
     expect(capturedEncryptedValue).not.toBe(plaintext);
-    expect(capturedEncryptedValue).toContain(':');
+    expect(capturedEncryptedValue).toMatch(/^v2:/);
+    expect(decryptSecret(capturedEncryptedValue as string, 'user-1')).toBe(plaintext);
   });
 
   it('returns 400 when name or value is missing', async () => {
