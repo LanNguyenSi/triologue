@@ -158,6 +158,22 @@ describe('encryption utils — AES-256-GCM (v2) with legacy CBC read', () => {
     });
   });
 
+  // ── 3b. The current form is a fixed, documented stored format ────────────
+
+  describe('fixed v2 sample', () => {
+    // Built once with node:crypto alone, not with encryptSecret: key =
+    // HMAC-SHA-256 under ENCRYPTION_KEY (the test key above) over
+    // 'triologue/secrets/aes-256-gcm/v2' + NUL + salt, AES-256-GCM, 12-byte IV
+    // 00..0b, 16-byte tag. Pins the key derivation: changing the purpose label or
+    // the separator makes the stored rows of a deployment unreadable.
+    const V2_SAMPLE =
+      'v2:000102030405060708090a0b:4a44094ab97443be48899516f1db6c7f:dcf6a4d54d477194be0c99b9da7194a0cfe52ba6';
+
+    it('decrypts a stored v2 value built outside the module to its plaintext', () => {
+      expect(decryptSecret(V2_SAMPLE, 'fixed-sample-owner')).toBe('fixed v2 sample 🔐');
+    });
+  });
+
   // ── 4. A current-form value cannot be downgraded into the legacy path ───
 
   describe('downgrade of a v2 value into the old two-part form', () => {

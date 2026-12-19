@@ -23,7 +23,7 @@ sources:
 
 ## The invariant
 
-Two environment variables encrypt two disjoint sets of stored credentials. Neither key ever encrypts the other's data, and the two use different ciphers, key derivations and ciphertext formats.
+Two environment variables encrypt two disjoint sets of stored credentials. Neither key ever encrypts the other's data, and the two use different key derivations and ciphertext formats; new user and project secrets share the AES-256-GCM cipher step with the token code (`server/src/utils/gcm.ts`), but never a key or a stored form.
 
 | | `ENCRYPTION_KEY` | `INTEGRATION_ENCRYPTION_KEY` |
 |---|---|---|
@@ -57,7 +57,7 @@ The API accepts a secret value on create and update and never returns it, in pla
 
 - Create and update responses strip `encryptedValue` (`server/src/routes/secrets.ts:160#"encryptedValue: _"`, `server/src/routes/projects.ts:2409#"encryptedValue: _"`).
 - The list and single-secret reads build their response from an explicit field list without `encryptedValue` (`server/src/routes/secrets.ts:96-105#"updatedAt: s.updatedAt"`, `server/src/routes/secrets.ts:187-196#"updatedAt: secret.updatedAt"`, `server/src/routes/projects.ts:2439-2441#"name: s.name"`).
-- `decryptSecret` has no caller in `server/src`; only `server/src/__tests__/encryption.test.ts` calls it (`rg -n 'decryptSecret' server/src`). The `lastUsedAt` and `lastUsedBy` columns of both secret tables are likewise never written in `server/src`.
+- `decryptSecret` has no caller in `server/src`; only two test files call it, `server/src/__tests__/encryption.test.ts` and `server/src/__tests__/secrets.test.ts` (`rg -n 'decryptSecret' server/src`). The `lastUsedAt` and `lastUsedBy` columns of both secret tables are likewise never written in `server/src`.
 
 So no running code path depends on reading a stored user or project secret back. A changed `ENCRYPTION_KEY` breaks no request today, but every value stored under the old key becomes permanently unreadable for any consumer added later.
 
