@@ -224,7 +224,7 @@ describe("NotificationCenter", () => {
 
     render(
       <MemoryRouter>
-        <NotificationCenter mode="inline" />
+        <NotificationCenter />
       </MemoryRouter>,
     );
 

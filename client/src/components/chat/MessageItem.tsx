@@ -182,6 +182,13 @@ export const MessageItem: React.FC<{
       : "bg-blue-50"
     : "";
 
+  // Below md the actions sit in the reaction row (the header keeps the whole
+  // width for the sender name). From md they are placed at the right of the
+  // header, over the space the header reserves for them: width of the buttons
+  // that are present (24 px each, 2 px apart) plus the header gap.
+  const actionCount = 1 + (onReplyInThread ? 1 : 0) + (canPin ? 1 : 0) + (canDelete ? 1 : 0);
+  const actionsWidth = `${actionCount * 24 + (actionCount - 1) * 2 + 8}px`;
+
   const avatar = getAvatarStyle(message.sender.userType, theme, message.sender.id);
 
   return (
@@ -212,7 +219,7 @@ export const MessageItem: React.FC<{
             setRowFocused(false);
           }
         }}
-        className={`flex items-start gap-3 group rounded-lg px-2 py-1 -mx-2 outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 ${theme === "dark" ? "focus-visible:ring-offset-gray-900" : "focus-visible:ring-offset-white"} ${ownBg}`}
+        className={`flex items-start gap-3 group relative rounded-lg px-2 py-1 -mx-2 outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 ${theme === "dark" ? "focus-visible:ring-offset-gray-900" : "focus-visible:ring-offset-white"} ${ownBg}`}
       >
         {/* Avatar or spacer for grouped messages */}
         {isGrouped ? (
@@ -230,7 +237,10 @@ export const MessageItem: React.FC<{
         <div className="flex-1 min-w-0">
           {/* Header — hidden for grouped messages */}
           {!isGrouped && (
-            <div className="flex items-center gap-2 mb-1">
+            <div
+              className="flex items-center gap-2 mb-1 md:min-h-6 md:pr-(--message-actions-width)"
+              style={{ "--message-actions-width": actionsWidth } as React.CSSProperties}
+            >
               <span
                 id={senderId}
                 className={`font-semibold text-sm min-w-0 truncate ${theme === "dark" ? "text-white" : "text-gray-900"}`}
@@ -244,21 +254,6 @@ export const MessageItem: React.FC<{
               >
                 {formatTime(message.createdAt, t)}
               </span>
-              <div data-tab-managed className="ml-auto shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
-                <MessageActions
-                  message={message}
-                  tabbable={actionsTabbable}
-                  canPin={canPin}
-                  canDelete={canDelete}
-                  isPinning={isPinning}
-                  isDeleting={isDeleting}
-                  onPin={handlePin}
-                  onDelete={() => setShowDeleteConfirm(true)}
-                  onReplyInThread={
-                    onReplyInThread ? () => onReplyInThread(message) : undefined
-                  }
-                />
-              </div>
             </div>
           )}
 
@@ -406,6 +401,28 @@ export const MessageItem: React.FC<{
             currentUserId={user?.id}
             className="mt-1"
             tabbable={actionsTabbable}
+            actions={
+              isGrouped ? undefined : (
+                <div
+                  data-tab-managed
+                  className="shrink-0 flex items-center gap-0.5 md:absolute md:top-1 md:right-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
+                >
+                  <MessageActions
+                    message={message}
+                    tabbable={actionsTabbable}
+                    canPin={canPin}
+                    canDelete={canDelete}
+                    isPinning={isPinning}
+                    isDeleting={isDeleting}
+                    onPin={handlePin}
+                    onDelete={() => setShowDeleteConfirm(true)}
+                    onReplyInThread={
+                      onReplyInThread ? () => onReplyInThread(message) : undefined
+                    }
+                  />
+                </div>
+              )
+            }
           />
         </div>
       </div>

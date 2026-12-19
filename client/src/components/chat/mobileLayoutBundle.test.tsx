@@ -55,6 +55,42 @@ describe("chat message header does not break name or time mid-word", () => {
     // Touch visibility from the earlier fix stays.
     expect(actions.className).toContain("[@media(hover:none)]:opacity-100");
   });
+
+  it("keeps the actions out of the name row: one set, in the reaction row with the add button", () => {
+    const { container } = render(
+      <LanguageProvider>
+        <ThemeProvider>
+          <MessageItem message={message} isGrouped={false} canPin={false} />
+        </ThemeProvider>
+      </LanguageProvider>,
+    );
+    const nameRow = screen.getByText(message.sender.displayName).parentElement as HTMLElement;
+    // The actions wrapper (a div) and the add-reaction button are the two
+    // tab-managed elements of a row.
+    const actions = container.querySelectorAll("div[data-tab-managed]");
+    expect(actions).toHaveLength(1);
+    expect(nameRow.contains(actions[0])).toBe(false);
+    const addReaction = container.querySelector("button[data-tab-managed]") as HTMLElement;
+    expect(actions[0].parentElement).toBe(addReaction.parentElement);
+    // From md the set is placed at the right of the header and the header
+    // reserves its width, so a long name cannot run under it.
+    expect(actions[0].className).toContain("md:absolute");
+    expect(nameRow.className).toContain("md:pr-(--message-actions-width)");
+  });
+
+  it("a grouped row renders one action set, in its own row, not in the reaction row", () => {
+    const { container } = render(
+      <LanguageProvider>
+        <ThemeProvider>
+          <MessageItem message={message} isGrouped canPin={false} />
+        </ThemeProvider>
+      </LanguageProvider>,
+    );
+    const actions = container.querySelectorAll("div[data-tab-managed]");
+    expect(actions).toHaveLength(1);
+    const addReaction = container.querySelector("button[data-tab-managed]") as HTMLElement;
+    expect(actions[0].parentElement).not.toBe(addReaction.parentElement);
+  });
 });
 
 describe("sidebar delete-room button is not an invisible touch target", () => {

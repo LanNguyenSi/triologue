@@ -30,6 +30,14 @@ interface ReactionSystemProps {
    * not affected.
    */
   tabbable?: boolean;
+  /**
+   * Extra controls that share the reaction row (the message actions). The row
+   * wraps, so the actions, the chips and the add button never overflow on a
+   * phone. Rendered once, first in the row, so the tab order stays actions,
+   * chips, add button; the caller decides where it sits from md up (the row
+   * itself does not position it).
+   */
+  actions?: React.ReactNode;
 }
 
 export const ReactionSystem: React.FC<ReactionSystemProps> = ({
@@ -38,6 +46,7 @@ export const ReactionSystem: React.FC<ReactionSystemProps> = ({
   onReact,
   className = "",
   tabbable = true,
+  actions,
 }) => {
   const { theme } = useTheme();
   const { t } = useLanguage();
@@ -73,9 +82,10 @@ export const ReactionSystem: React.FC<ReactionSystemProps> = ({
   };
 
   return (
-    <div className={`relative ${className}`}>
+    <div className={className}>
       {/* Existing reactions */}
-      <div className="flex items-center gap-1 mb-1">
+      <div className="flex flex-wrap items-center gap-1 mb-1">
+        {actions}
         {reactions.map((reaction) => (
           <button
             key={`${messageId}-${reaction.emoji}`}
@@ -127,62 +137,66 @@ export const ReactionSystem: React.FC<ReactionSystemProps> = ({
         </button>
       </div>
 
-      {/* Emoji picker */}
-      {showPicker && (
-        <div
-          ref={pickerRef}
-          className="absolute top-full left-0 z-50 mt-2"
-          style={{
-            transform: "translateY(0)",
-            maxWidth: "350px",
-          }}
-        >
-          <EmojiPicker
-            onEmojiClick={handleEmojiClick}
-            theme={isDark ? Theme.DARK : Theme.LIGHT}
-            width={300}
-            height={400}
-            searchDisabled={false}
-            skinTonePickerLocation={SkinTonePickerLocation.SEARCH}
-            previewConfig={{
-              defaultEmoji: "1f60a",
-              defaultCaption: "Choose your reaction",
-              showPreview: true,
+      {/* Emoji picker. Anchored to its own zero-height box below the row, not
+          to the wrapper, so an absolutely placed control in the row above can
+          use a farther ancestor as its containing block. */}
+      <div className="relative h-0">
+        {showPicker && (
+          <div
+            ref={pickerRef}
+            className="absolute top-0 left-0 z-50 mt-1"
+            style={{
+              transform: "translateY(0)",
+              maxWidth: "350px",
             }}
-            lazyLoadEmojis={true}
-            categories={[
-              {
-                name: "Smileys and People",
-                category: Categories.SMILEYS_PEOPLE,
-              },
-              {
-                name: "Objects",
-                category: Categories.OBJECTS,
-              },
-              {
-                name: "Nature",
-                category: Categories.ANIMALS_NATURE,
-              },
-              {
-                name: "Food",
-                category: Categories.FOOD_DRINK,
-              },
-              {
-                name: "Activities",
-                category: Categories.ACTIVITIES,
-              },
-              {
-                name: "Travel",
-                category: Categories.TRAVEL_PLACES,
-              },
-              {
-                name: "Symbols",
-                category: Categories.SYMBOLS,
-              },
-            ]}
-          />
-        </div>
-      )}
+          >
+            <EmojiPicker
+              onEmojiClick={handleEmojiClick}
+              theme={isDark ? Theme.DARK : Theme.LIGHT}
+              width={300}
+              height={400}
+              searchDisabled={false}
+              skinTonePickerLocation={SkinTonePickerLocation.SEARCH}
+              previewConfig={{
+                defaultEmoji: "1f60a",
+                defaultCaption: "Choose your reaction",
+                showPreview: true,
+              }}
+              lazyLoadEmojis={true}
+              categories={[
+                {
+                  name: "Smileys and People",
+                  category: Categories.SMILEYS_PEOPLE,
+                },
+                {
+                  name: "Objects",
+                  category: Categories.OBJECTS,
+                },
+                {
+                  name: "Nature",
+                  category: Categories.ANIMALS_NATURE,
+                },
+                {
+                  name: "Food",
+                  category: Categories.FOOD_DRINK,
+                },
+                {
+                  name: "Activities",
+                  category: Categories.ACTIVITIES,
+                },
+                {
+                  name: "Travel",
+                  category: Categories.TRAVEL_PLACES,
+                },
+                {
+                  name: "Symbols",
+                  category: Categories.SYMBOLS,
+                },
+              ]}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 };

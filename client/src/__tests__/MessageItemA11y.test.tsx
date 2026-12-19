@@ -49,7 +49,8 @@ vi.mock("../components/chat/MessageRenderer", () => ({
 }));
 
 vi.mock("../components/chat/ReactionSystem", () => ({
-  ReactionSystem: () => null,
+  // Only the slot the message actions are rendered through; the reaction row is not under test.
+  ReactionSystem: ({ actions }: { actions?: React.ReactNode }) => <>{actions}</>,
   aggregateReactions: () => [],
 }));
 
@@ -75,7 +76,7 @@ const actionsWrapper = () =>
   screen.getByTitle("chat.copy").parentElement as HTMLElement;
 
 describe("MessageItem actions wrapper focus visibility (RTL)", () => {
-  it("un-hides the header actions on keyboard focus (non-grouped message)", () => {
+  it("un-hides the actions on keyboard focus (non-grouped message)", () => {
     render(<MessageItem message={message} isGrouped={false} canPin />);
 
     const wrapper = actionsWrapper();

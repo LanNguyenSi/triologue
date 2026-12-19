@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { BellIcon, CheckIcon, TrashIcon, XMarkIcon } from "@heroicons/react/24/outline";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useNotificationStore } from "../../stores/notificationStore";
@@ -16,23 +16,25 @@ const typeDotClass: Record<string, string> = {
 
 interface NotificationCenterProps {
   className?: string;
-  mode?: "floating" | "inline";
   buttonClassName?: string;
   panelClassName?: string;
-  hideInChat?: boolean;
+  /**
+   * Edge of the button the panel lines up with. "right" (default) opens it
+   * toward the left, for a button at the right edge of the screen; "left"
+   * opens it toward the right, for a button inside the narrow left sidebar.
+   */
+  panelAlign?: "left" | "right";
 }
 
 export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   className = "",
-  mode = "floating",
   buttonClassName = "",
   panelClassName = "",
-  hideInChat = false,
+  panelAlign = "right",
 }) => {
   const { t } = useLanguage();
   const { theme } = useTheme();
   const isDark = theme === "dark";
-  const location = useLocation();
   const navigate = useNavigate();
 
   const allItems = useNotificationStore((s) => s.items);
@@ -46,9 +48,6 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = useMemo(() => items.filter((item) => !item.read).length, [items]);
-  const isChatView = /^\/room\/[^/]+/.test(location.pathname);
-  const isInline = mode === "inline";
-  const shouldHide = hideInChat && isChatView;
 
   useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
@@ -67,28 +66,16 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     markAllRead("local");
   }, [open, markAllRead]);
 
-  if (shouldHide) return null;
-
   return (
     <div
       ref={containerRef}
-      className={`${
-        isInline
-          ? "relative z-60"
-          : `fixed right-4 z-70 ${isChatView ? "top-20 md:top-24" : "bottom-4"}`
-      } ${className}`}
+      className={`relative z-60 ${className}`}
     >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`relative transition-colors duration-200 ${
-          isInline
-            ? isDark
-              ? "p-1.5 rounded-lg text-gray-300 hover:bg-gray-800"
-              : "p-1.5 rounded-lg text-gray-600 hover:bg-gray-100"
-            : isDark
-              ? "rounded-full p-2 shadow-elevated bg-gray-800 hover:bg-gray-700 text-gray-100 border border-gray-700/50"
-              : "rounded-full p-2 shadow-elevated bg-white hover:bg-gray-50 text-gray-800 border border-gray-200/60"
+        className={`relative p-1.5 rounded-lg transition-colors duration-200 ${
+          isDark ? "text-gray-300 hover:bg-gray-800" : "text-gray-600 hover:bg-gray-100"
         } ${buttonClassName}`}
         title={open ? t("notifications.close") : t("notifications.open")}
       >
@@ -102,11 +89,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
       {open && (
         <div
-          className={`absolute right-0 rounded-lg border shadow-elevated ${
-            isInline
-              ? "top-full mt-1 w-80 max-w-[calc(100vw-2rem)]"
-              : `w-88 max-w-[calc(100vw-2rem)] ${isChatView ? "top-12" : "bottom-12"}`
-          } ${
+          className={`absolute ${panelAlign === "left" ? "left-0" : "right-0"} top-full mt-1 w-80 max-w-[calc(100vw-2rem)] rounded-lg border shadow-elevated ${
             isDark ? "bg-gray-900 border-gray-700/50 text-gray-100" : "bg-white border-gray-200/60 text-gray-900"
           } ${panelClassName}`}
         >
