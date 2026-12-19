@@ -152,6 +152,29 @@ describe('tokenManager — AES-256-GCM', () => {
       expect(result).toBe('xoxb-real-slack-token');
     });
 
+    it('reads a token stored in the iv:tag:ciphertext form (fixed sample)', async () => {
+      // Built once with node:crypto alone: SHA-256 of the test key, IV 00..0b.
+      const stored = [
+        '000102030405060708090a0b',
+        'ace1dc431d250fb59b8d2e3e0b2d4e23',
+        'aa065100cf8c5e73d5347da921526bf52ad68e276ff49cc8',
+      ].join(':');
+      (prisma.integrationToken.findFirst as jest.Mock).mockResolvedValueOnce({
+        id: 'tok-fixed',
+        provider: '_cap_provider',
+        scope: '_cap_scope',
+        userId: 'user-1',
+        accessToken: stored,
+        refreshToken: null,
+        expiresAt: futureDate(),
+        metadata: {},
+        status: 'active',
+      });
+
+      const result = await getTokenForUser('_cap_provider', '_cap_scope', 'user-1');
+      expect(result).toBe('stored-before-the-change');
+    });
+
     it('each storeToken call produces a unique ciphertext (random IV)', async () => {
       const calls: string[] = [];
       (prisma.integrationToken.create as jest.Mock).mockImplementation(
