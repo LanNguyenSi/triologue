@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import prisma from '../../lib/prisma';
 import { logger } from '../../utils/logger';
 
@@ -20,8 +21,8 @@ export function registerChannelMapping(teamsChannelId: string, trilogueRoomId: s
   logger.info(`[teams] Mapped channel ${teamsChannelId} -> room ${trilogueRoomId}`);
 }
 
-export function getTrilogueRoomId(teamsChannelId: string): string | null {
-  return channelMappings.get(teamsChannelId)?.trilogueRoomId || null;
+export function getChannelMapping(teamsChannelId: string): TeamsChannelMapping | null {
+  return channelMappings.get(teamsChannelId) ?? null;
 }
 
 export function listChannelMappings(): TeamsChannelMapping[] {
@@ -32,12 +33,22 @@ export function removeChannelMapping(teamsChannelId: string): boolean {
   return channelMappings.delete(teamsChannelId);
 }
 
+// The guest's name is derived from the whole Teams user id, as received (Teams
+// ids are case-sensitive, so nothing is trimmed or lower-cased): "teams_" plus
+// the 64-character hex SHA-256, 70 characters in [a-z0-9_]. The registration
+// rule allows 3 to 30 characters, so nobody can register a guest's name in
+// advance, and the name has no character that is unsafe in a URL path.
+function guestUsername(teamsUserId: string): string {
+  return `teams_${crypto.createHash('sha256').update(teamsUserId, 'utf8').digest('hex')}`;
+}
+
 export async function resolveTrilogueUser(teamsUserId: string, teamsDisplayName: string): Promise<string> {
   const cached = userMappings.get(teamsUserId);
   if (cached) return cached;
 
+  const username = guestUsername(teamsUserId);
   const existing = await prisma.user.findFirst({
-    where: { username: `teams_${teamsUserId.slice(0, 12)}` },
+    where: { username },
     select: { id: true },
   });
 
@@ -48,11 +59,11 @@ export async function resolveTrilogueUser(teamsUserId: string, teamsDisplayName:
 
   const guest = await prisma.user.create({
     data: {
-      username: `teams_${teamsUserId.slice(0, 12)}`,
+      username,
       displayName: teamsDisplayName || 'Teams User',
       userType: 'HUMAN',
       isActive: true,
-      canTriggerAI: true,
+      canTriggerAI: false,
     },
   });
 
