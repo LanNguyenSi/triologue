@@ -523,6 +523,30 @@ describe('Teams webhook: parallel first messages of one sender', () => {
       }),
       'Unique constraint failed',
     ],
+    [
+      'the guest insert violates a unique constraint on the username and one more field',
+      () => mockPrisma.user.create.mockImplementationOnce(async () => {
+        mockUsers.push(guestRow());
+        throw mockUniqueViolation(['username', 'email']);
+      }),
+      'Unique constraint failed',
+    ],
+    [
+      'the guest insert reports the violated constraint as a string',
+      () => mockPrisma.user.create.mockImplementationOnce(async () => {
+        mockUsers.push(guestRow());
+        throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target: 'users_username_key' } });
+      }),
+      'Unique constraint failed',
+    ],
+    [
+      'the participation insert violates a unique constraint on the pair and one more field',
+      () => mockPrisma.roomParticipant.create.mockImplementationOnce(async () => {
+        mockParticipants.push({ userId: 'user-1', roomId: ROOM, role: 'MEMBER' });
+        throw mockUniqueViolation(['userId', 'roomId', 'role']);
+      }),
+      'Unique constraint failed',
+    ],
   ])('stores nothing and logs the error when %s', async (_label, fail, logged) => {
     fail();
 
