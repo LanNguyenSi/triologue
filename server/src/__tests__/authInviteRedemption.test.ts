@@ -25,6 +25,14 @@ interface Store {
   failUserCreate: boolean;
 }
 
+// A case that needs every request to pass the pre-check before any of them
+// writes arms this barrier: the password hash then waits until `parties`
+// requests have reached it (each has read the code by then, the hash comes
+// after the pre-check), so the race does not depend on how late the scheduler
+// starts a single request. The timeout only keeps a request that never reaches
+// the hash from hanging the case; the assertions then fail on the answers.
+interface HashBarrier { parties: number; arrived: number; release: () => void; gate: Promise<void> }
+
 // The mock factories below re-run for every jest.isolateModules() load, so each
 // returns a globalThis-backed singleton: the route and the assertions then see
 // the same store and the same jest.fn()s.
@@ -33,6 +41,7 @@ const g = globalThis as {
   __inviteRedemptionPrisma?: Row;
   __inviteRedemptionBcrypt?: Row;
   __inviteRedemptionOrder?: string[];
+  __inviteRedemptionHashBarrier?: HashBarrier | null;
 };
 g.__inviteRedemptionOrder ??= [];
 g.__inviteRedemptionStore ??= {
@@ -42,9 +51,19 @@ g.__inviteRedemptionStore ??= {
 
 jest.mock('bcryptjs', () => {
   const gg = globalThis as { __inviteRedemptionBcrypt?: Row };
-  // Yield long enough that every parallel request has passed the pre-check.
+  // Without an armed barrier the hash just yields for a moment.
   gg.__inviteRedemptionBcrypt ??= {
-    hash: jest.fn(() => new Promise((resolve) => setTimeout(() => resolve('hashed'), 30))),
+    hash: jest.fn(async () => {
+      const barrier = (globalThis as { __inviteRedemptionHashBarrier?: HashBarrier | null }).__inviteRedemptionHashBarrier;
+      if (!barrier) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return 'hashed';
+      }
+      barrier.arrived += 1;
+      if (barrier.arrived >= barrier.parties) barrier.release();
+      await barrier.gate;
+      return 'hashed';
+    }),
     compare: jest.fn(),
   };
   return { __esModule: true, default: gg.__inviteRedemptionBcrypt };
@@ -183,7 +202,15 @@ const invite = (over: Row = {}): Row => ({
   code: 'RACECODE1', isActive: true, expiresAt: null, useCount: 0, maxUses: 1, note: null, ...over,
 });
 
+function armHashBarrier(parties: number): void {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const timer = setTimeout(release, 3000);
+  g.__inviteRedemptionHashBarrier = { parties, arrived: 0, release: () => { clearTimeout(timer); release(); }, gate };
+}
+
 beforeEach(() => {
+  g.__inviteRedemptionHashBarrier = null;
   store.users = []; store.invites = []; store.projects = []; store.participants = [];
   store.failProjectUpdate = false; store.failUserCreate = false;
   g.__inviteRedemptionOrder!.length = 0;
@@ -198,6 +225,7 @@ describe('POST /api/auth/register: atomic invite redemption', () => {
   it('creates exactly one user when 6 parallel requests redeem a maxUses=1 code', async () => {
     store.invites = [invite()];
     const app = loadApp();
+    armHashBarrier(6);
 
     const responses = await Promise.all(
       [1, 2, 3, 4, 5, 6].map((n) => request(app).post('/api/auth/register').send(body(n, 'RACECODE1'))),
