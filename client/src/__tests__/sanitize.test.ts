@@ -162,7 +162,7 @@ describe('sanitizeHtml — XSS guards', () => {
   });
 });
 
-// ── 6. <a href> scheme allowlist (http/https/mailto or relative only) ──────
+// ── <a href> scheme allowlist (http/https/mailto or relative only) ──────
 //
 // The scheme is decided by the URL parser (fixed https base), so every
 // browser normalisation of a hostile scheme resolves to it and is removed,
@@ -218,7 +218,7 @@ describe('sanitizeHtml — href scheme allowlist', () => {
   });
 });
 
-// ── 7. Leading content is kept in the body and then filtered ───────────────
+// ── Leading content is kept in the body and then filtered ───────────────
 //
 // The parse is prefixed with "<body>", so an unprefixed parse that would drop
 // leading whitespace and comments or move a leading script, style or title
