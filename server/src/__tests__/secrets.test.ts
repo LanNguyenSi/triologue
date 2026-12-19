@@ -5,13 +5,17 @@
  *   1. Per-user ownership: GET /:id, PUT /:id, DELETE /:id each return 403
  *      when the requesting user is not the secret owner.
  *   2. Encrypt-on-write: POST and PUT with a new value must store an
- *      encrypted value (different from the plaintext input).
+ *      encrypted value (different from the plaintext input), for user secrets
+ *      (/api/secrets, owner id as salt) and for project secrets
+ *      (/api/projects/:id/secrets, project id as salt).
  *
  * Mutation-check intent:
  *   - Drop `if (secret.userId !== userId) return 403` from GET/PUT/DELETE →
  *     the non-owner test for that verb fails.
  *   - Remove the `encryptSecret(value, userId)` call in POST/PUT and store
  *     plaintext directly → the encrypt-on-write test fails.
+ *   - Remove the `encryptSecret(value, req.params.id)` call in the project-secret
+ *     POST or PUT and store plaintext directly → the matching project test fails.
  */
 
 // Module-level variable injected into the mocked authenticate middleware.
@@ -45,6 +49,29 @@ jest.mock('../lib/prisma', () => ({
     project: {
       findUnique: jest.fn(),
     },
+    projectSecret: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+    },
+  },
+}));
+
+// routes/projects.ts imports these at load time; the secret routes use none of them.
+jest.mock('../services/inboxService', () => ({
+  createInboxItems: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('../services/resultRouterService', () => ({
+  onTaskStatusChanged: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('../services/taskPushService', () => ({
+  emitTaskAssignedIfAgent: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('../plugins/manager', () => ({
+  pluginManager: {
+    emit: jest.fn().mockResolvedValue(undefined),
+    initialize: jest.fn(),
+    isPluginActive: jest.fn().mockReturnValue(false),
   },
 }));
 
@@ -56,11 +83,14 @@ import express from 'express';
 import request from './helpers/loopbackRequest';
 import prisma from '../lib/prisma';
 import secretsRouter from '../routes/secrets';
+import { projectRoutes } from '../routes/projects';
+import { decryptSecret } from '../utils/encryption';
 
 function buildApp() {
   const app = express();
   app.use(express.json());
   app.use('/api/secrets', secretsRouter);
+  app.use('/api/projects', projectRoutes);
   return app;
 }
 
@@ -183,8 +213,9 @@ describe('PUT /api/secrets/:id — ownership guard + encrypt-on-write', () => {
     expect(res.status).toBe(200);
     expect(capturedEncryptedValue).toBeDefined();
     expect(capturedEncryptedValue).not.toBe(plaintext);
-    // AES-CBC format: iv:cipher (two colon-separated hex chunks)
-    expect(capturedEncryptedValue).toContain(':');
+    // Versioned AES-GCM form, readable with the owner id as salt.
+    expect(capturedEncryptedValue).toMatch(/^v2:/);
+    expect(decryptSecret(capturedEncryptedValue as string, 'user-1')).toBe(plaintext);
   });
 });
 
@@ -241,7 +272,7 @@ describe('POST /api/secrets — encrypt-on-write', () => {
       },
     );
     const app = buildApp();
-    const plaintext = 'plaintext-secret-value';
+    const plaintext = 'plaintext-secret-välue 🔐';
 
     const res = await request(app)
       .post('/api/secrets')
@@ -250,7 +281,8 @@ describe('POST /api/secrets — encrypt-on-write', () => {
     expect(res.status).toBe(200);
     expect(capturedEncryptedValue).toBeDefined();
     expect(capturedEncryptedValue).not.toBe(plaintext);
-    expect(capturedEncryptedValue).toContain(':');
+    expect(capturedEncryptedValue).toMatch(/^v2:/);
+    expect(decryptSecret(capturedEncryptedValue as string, 'user-1')).toBe(plaintext);
   });
 
   it('returns 400 when name or value is missing', async () => {
@@ -365,5 +397,74 @@ describe('PUT /api/secrets/:id — project-ownership guard', () => {
       .send({ projectId: 'project-1' });
 
     expect(res.status).toBe(200);
+  });
+});
+
+// ── Project secrets — encrypt-on-write with the project id as salt ───────────
+
+describe('project secrets — encrypt-on-write (POST and PUT /api/projects/:id/secrets)', () => {
+  const PROJECT_SECRET_PROJECT = { id: 'project-9', ownerId: 'user-1', teamMemberIds: [] };
+  const EXISTING = {
+    id: 'psecret-1',
+    projectId: 'project-9',
+    name: 'Deploy key',
+    encryptedValue: 'iv:cipher',
+    createdBy: 'user-1',
+    permissions: {},
+    lastUsedAt: null,
+    lastUsedBy: null,
+    createdAt: new Date(),
+  };
+  const PLAINTEXT = 'project-secret-välue 🔐';
+
+  it('POST stores the v2 form that decrypts with the project id as salt', async () => {
+    // Mutation target: storing the plaintext (or salting with another id) in the
+    // create route makes this fail.
+    (prisma.project.findUnique as jest.Mock).mockResolvedValue(PROJECT_SECRET_PROJECT);
+    let stored: string | undefined;
+    (prisma.projectSecret.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: { encryptedValue?: string } }) => {
+        stored = data.encryptedValue;
+        return { ...EXISTING, encryptedValue: data.encryptedValue };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post('/api/projects/project-9/secrets')
+      .send({ name: 'Deploy key', value: PLAINTEXT });
+
+    expect(res.status).toBe(200);
+    expect(res.body.encryptedValue).toBeUndefined();
+    expect(stored).toBeDefined();
+    expect(stored).not.toBe(PLAINTEXT);
+    expect(stored).toMatch(/^v2:/);
+    expect(decryptSecret(stored as string, 'project-9')).toBe(PLAINTEXT);
+    expect(() => decryptSecret(stored as string, 'user-1')).toThrow();
+  });
+
+  it('PUT stores the v2 form that decrypts with the project id as salt', async () => {
+    // Mutation target: storing the plaintext (or salting with another id) in the
+    // update route makes this fail.
+    (prisma.project.findUnique as jest.Mock).mockResolvedValue(PROJECT_SECRET_PROJECT);
+    (prisma.projectSecret.findUnique as jest.Mock).mockResolvedValue(EXISTING);
+    let stored: string | undefined;
+    (prisma.projectSecret.update as jest.Mock).mockImplementation(
+      async ({ data }: { data: { encryptedValue?: string } }) => {
+        stored = data.encryptedValue;
+        return { ...EXISTING, ...data };
+      },
+    );
+
+    const res = await request(buildApp())
+      .put('/api/projects/project-9/secrets/psecret-1')
+      .send({ value: PLAINTEXT });
+
+    expect(res.status).toBe(200);
+    expect(res.body.encryptedValue).toBeUndefined();
+    expect(stored).toBeDefined();
+    expect(stored).not.toBe(PLAINTEXT);
+    expect(stored).toMatch(/^v2:/);
+    expect(decryptSecret(stored as string, 'project-9')).toBe(PLAINTEXT);
+    expect(() => decryptSecret(stored as string, 'user-1')).toThrow();
   });
 });
