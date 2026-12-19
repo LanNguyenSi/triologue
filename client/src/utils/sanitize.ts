@@ -34,7 +34,10 @@ function isSafeHref(value: string): boolean {
 }
 
 export function sanitizeHtml(html: string): string {
-  const doc = new DOMParser().parseFromString(html, "text/html");
+  // The "<body>" prefix keeps leading whitespace, comments and a leading
+  // script, style or title in the body (an unprefixed parse moves them to
+  // head or drops them), where the walk below filters them as any other node.
+  const doc = new DOMParser().parseFromString("<body>" + html, "text/html");
 
   const ALLOWED_TAGS = new Set([
     "A", "B", "STRONG", "EM", "I", "CODE", "BR", "SPAN", "P", "UL", "OL", "LI",

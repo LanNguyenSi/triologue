@@ -15,12 +15,27 @@
  *      is removed along with the img element itself.
  *   5. An event handler directly on an otherwise-allowed tag (e.g. <span onclick>)
  *      is stripped while the tag and its text content are preserved.
+ *   6. The attribute allowlist keeps its entries: class survives on a <span>
+ *      (a shipped translation renders byte-for-byte) and target survives on
+ *      an <a> alongside its href.
+ *   7. Leading content is not skipped: leading whitespace stays, and a
+ *      leading <script> or <style> is filtered by the walk (not moved to
+ *      head and dropped), because the parse is prefixed with "<body>".
  *
  * Mutation-test intent:
  *   - Removing the ALLOWED_TAGS guard would let <script> pass → test 1 fails.
  *   - Removing the isSafeHref scheme-allowlist check (or making it always
  *     true) would let the javascript:, data:, vbscript: and unparseable
  *     hrefs survive → the strip rows of the scheme table fail.
+ *   - Replacing the scheme allowlist with a deny-list of javascript:, data:
+ *     and vbscript:, or adding ftp: to the allowlist, would keep the ftp:
+ *     and blob: rows → those strip rows fail.
+ *   - Removing class from the SPAN attribute allowlist → the shipped-string
+ *     exact-output test fails; removing target from the A allowlist → the
+ *     https-link target assertion fails.
+ *   - Dropping the "<body>" prefix from the parse would move a leading
+ *     script or style into head (skipped by the walk) and drop leading
+ *     whitespace → the leading-content table fails.
  *   - Writing the parsed URL back instead of the original attribute value
  *     would turn a relative link into an absolute one → the keep rows of
  *     the scheme table fail.
@@ -65,6 +80,8 @@ describe('sanitizeHtml — XSS guards', () => {
     const input = '<a href="https://example.com" target="_blank">link</a>';
     const out = sanitizeHtml(input);
     expect(out).toContain('href="https://example.com"');
+    // target is on the A allowlist, so it survives alongside the href.
+    expect(out).toContain('target="_blank"');
     expect(out).toContain('link');
   });
 
@@ -134,6 +151,15 @@ describe('sanitizeHtml — XSS guards', () => {
     expect(out).not.toContain('style');
     expect(out).toContain('text');
   });
+
+  it('keeps class on a <span> so a shipped translation renders unchanged', () => {
+    // Shape of settings.activeNotice: the span class must survive, so a
+    // shipped string comes back byte-for-byte. Removing class from the
+    // SPAN allowlist would drop it and break this exact-output check.
+    const input =
+      'Agent is <span class="text-green-300 font-mono">active</span> and can respond immediately.';
+    expect(sanitizeHtml(input)).toBe(input);
+  });
 });
 
 // ── 6. <a href> scheme allowlist (http/https/mailto or relative only) ──────
@@ -159,6 +185,8 @@ describe('sanitizeHtml — href scheme allowlist', () => {
     { label: 'entity-encoded colon', href: 'javascript&colon;alert(1)', keep: false },
     { label: 'data: scheme', href: 'data:text/html,<script>alert(1)</script>', keep: false },
     { label: 'vbscript: scheme', href: 'vbscript:msgbox', keep: false },
+    { label: 'ftp: scheme (not in the allowlist)', href: 'ftp://example.com/x', keep: false },
+    { label: 'blob: scheme (not in the allowlist)', href: 'blob:https://example.com/x', keep: false },
     { label: 'unparseable value', href: 'http://[::1', keep: false },
     // Kept: allowed schemes in any case, and relative links, value verbatim.
     { label: 'http', href: 'http://example.com', keep: true },
@@ -187,5 +215,23 @@ describe('sanitizeHtml — href scheme allowlist', () => {
       expect(out).not.toContain('href');
       expect(out).toContain('rel="noopener noreferrer"');
     }
+  });
+});
+
+// ── 7. Leading content is kept in the body and then filtered ───────────────
+//
+// The parse is prefixed with "<body>", so an unprefixed parse that would drop
+// leading whitespace and comments or move a leading script, style or title
+// into head cannot silently skip the walk. Each row is one input driven
+// through sanitizeHtml with the exact body output expected.
+describe('sanitizeHtml — leading content stays in the body', () => {
+  const cases: Array<{ label: string; input: string; expected: string }> = [
+    { label: 'leading space is preserved', input: ' <b>a</b>', expected: ' <b>a</b>' },
+    { label: 'leading script is filtered to its text', input: '<script>S</script>tail', expected: 'Stail' },
+    { label: 'leading style is filtered to its text', input: '<style>S</style>tail', expected: 'Stail' },
+  ];
+
+  it.each(cases)('$label', ({ input, expected }) => {
+    expect(sanitizeHtml(input)).toBe(expected);
   });
 });
