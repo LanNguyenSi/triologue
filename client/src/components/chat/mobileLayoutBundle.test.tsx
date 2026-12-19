@@ -13,6 +13,7 @@ import inboxSource from "../../pages/InboxPage.tsx?raw";
 import { MessageItem } from "./MessageItem";
 import { LanguageProvider } from "../../contexts/LanguageContext";
 import { ThemeProvider } from "../../contexts/ThemeContext";
+import { useAuthStore } from "../../stores/authStore";
 import type { Message } from "../../types/chat";
 
 afterEach(() => {
@@ -76,6 +77,41 @@ describe("chat message header does not break name or time mid-word", () => {
     // reserves its width, so a long name cannot run under it.
     expect(actions[0].className).toContain("md:absolute");
     expect(nameRow.className).toContain("md:pr-(--message-actions-width)");
+  });
+
+  it.each([
+    { name: "copy only", own: false, canPin: false, thread: false, buttons: 1 },
+    { name: "thread", own: false, canPin: false, thread: true, buttons: 2 },
+    { name: "pin", own: false, canPin: true, thread: false, buttons: 2 },
+    { name: "delete (own message)", own: true, canPin: false, thread: false, buttons: 2 },
+    { name: "all four", own: true, canPin: true, thread: true, buttons: 4 },
+  ])("the header reserves the width of the buttons present: $name", ({ own, canPin, thread, buttons }) => {
+    const previousUser = useAuthStore.getState().user;
+    useAuthStore.setState({
+      user: { id: own ? message.sender.id : "someone-else", isAdmin: false } as typeof previousUser,
+    });
+    try {
+      const { container } = render(
+        <LanguageProvider>
+          <ThemeProvider>
+            <MessageItem
+              message={message}
+              isGrouped={false}
+              canPin={canPin}
+              onReplyInThread={thread ? () => undefined : undefined}
+            />
+          </ThemeProvider>
+        </LanguageProvider>,
+      );
+      expect(container.querySelectorAll("div[data-tab-managed] button")).toHaveLength(buttons);
+      const nameRow = screen.getByText(message.sender.displayName).parentElement as HTMLElement;
+      // 24 px per button, 2 px between two buttons, 8 px header gap.
+      expect(nameRow.style.getPropertyValue("--message-actions-width")).toBe(
+        `${buttons * 24 + (buttons - 1) * 2 + 8}px`,
+      );
+    } finally {
+      useAuthStore.setState({ user: previousUser });
+    }
   });
 
   it("a grouped row renders one action set, in its own row, not in the reaction row", () => {
