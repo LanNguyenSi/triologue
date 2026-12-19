@@ -211,7 +211,9 @@ describe('Teams webhook: guest accounts', () => {
 
   const SENDER_PAIRS: Array<[string, string, string]> = [
     ['ids that share the first 12 characters', `${SHARED_PREFIX}-one`, `${SHARED_PREFIX}-two`],
+    ['an id that is the first 12 characters of the next one', SHARED_PREFIX.slice(0, 12), `${SHARED_PREFIX}-one`],
     ['ids that differ only in letter case', 'Abc-user', 'abc-user'],
+    ['ids that differ only in letter case, lower case first', 'abc-user', 'Abc-user'],
     ['ids that differ only in surrounding whitespace', 'abc-user', ' abc-user '],
   ];
 
