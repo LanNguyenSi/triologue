@@ -547,6 +547,14 @@ describe('Teams webhook: parallel first messages of one sender', () => {
       }),
       'Unique constraint failed',
     ],
+    [
+      'the participation insert violates a unique pair that shares only the user',
+      () => mockPrisma.roomParticipant.create.mockImplementationOnce(async () => {
+        mockParticipants.push({ userId: 'user-1', roomId: ROOM, role: 'MEMBER' });
+        throw mockUniqueViolation(['userId', 'role']);
+      }),
+      'Unique constraint failed',
+    ],
   ])('stores nothing and logs the error when %s', async (_label, fail, logged) => {
     fail();
 
