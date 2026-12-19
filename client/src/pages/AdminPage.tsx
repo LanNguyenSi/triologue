@@ -724,7 +724,7 @@ export const AdminPage: React.FC = () => {
                       )}
                     </div>
                     <div
-                      className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}
+                      className={`text-xs break-all ${isDark ? "text-gray-400" : "text-gray-600"}`}
                     >
                       @{u.username} · {u.userType}
                     </div>

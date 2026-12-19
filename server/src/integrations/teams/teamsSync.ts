@@ -1,7 +1,7 @@
 import prisma from '../../lib/prisma';
 import { logger } from '../../utils/logger';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../../utils/validation';
-import { getTrilogueRoomId, resolveTrilogueUser } from './teamsMapping';
+import { getChannelMapping, resolveTrilogueUser } from './teamsMapping';
 
 // Bot Framework never retries a 200, so an over-long Teams text is cut to the
 // shared message bound instead of refused: the stored string ends with the
@@ -20,17 +20,38 @@ function boundTeamsText(text: string): string {
   return head + TRUNCATION_MARKER;
 }
 
+// Tenant ids are GUIDs, compared without regard to letter case or surrounding
+// whitespace. An empty or non-string id on either side never matches.
+function sameTenant(registered: unknown, received: unknown): boolean {
+  if (typeof registered !== 'string' || typeof received !== 'string') return false;
+  const a = registered.trim().toLowerCase();
+  const b = received.trim().toLowerCase();
+  return a !== '' && a === b;
+}
+
 export async function handleTeamsMessage(activity: {
   channelId: string;
   from: { id: string; name: string };
   text: string;
   tenantId: string;
 }): Promise<void> {
-  const roomId = getTrilogueRoomId(activity.channelId);
-  if (!roomId) {
+  // Invariant: no row is written unless the activity's tenant is the one
+  // registered for its channel and its sender id is not empty. This is the one
+  // place that enforces it, before the sender is resolved.
+  const mapping = getChannelMapping(activity.channelId);
+  if (!mapping) {
     logger.warn(`[teams] No mapping for Teams channel ${activity.channelId}`);
     return;
   }
+  if (!sameTenant(mapping.teamsTenantId, activity.tenantId)) {
+    logger.warn(`[teams] Tenant of the activity does not match the tenant registered for Teams channel ${activity.channelId}: activity refused`);
+    return;
+  }
+  if (typeof activity.from?.id !== 'string' || activity.from.id.trim() === '') {
+    logger.warn(`[teams] Activity for Teams channel ${activity.channelId} has no sender id: activity refused`);
+    return;
+  }
+  const roomId = mapping.trilogueRoomId;
 
   const senderId = await resolveTrilogueUser(activity.from.id, activity.from.name);
 

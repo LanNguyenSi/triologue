@@ -29,7 +29,11 @@ jest.mock('../../lib/prisma', () => ({
 }));
 
 jest.mock('./teamsMapping', () => ({
-  getTrilogueRoomId: jest.fn(() => 'room-1'),
+  getChannelMapping: jest.fn(() => ({
+    teamsChannelId: 'channel-1',
+    trilogueRoomId: 'room-1',
+    teamsTenantId: 'tenant-1',
+  })),
   resolveTrilogueUser: jest.fn(async () => 'user-1'),
 }));
 
