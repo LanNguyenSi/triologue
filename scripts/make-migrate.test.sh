@@ -300,7 +300,7 @@ awk '
   inra && /\t@\$\(MAKE\) status/ { next }
   { print }
 ' "$MAKEFILE" > "$mut_ra/Makefile-no-status-wait"
-if grep -q '@$(MAKE) status' "$mut_ra/Makefile-no-status-wait" && cmp -s "$mut_ra/Makefile-no-status-wait" "$MAKEFILE"; then
+if cmp -s "$mut_ra/Makefile-no-status-wait" "$MAKEFILE"; then
   echo "ERROR: control no-status-wait: the mutation changed nothing" >&2
   exit 2
 fi
