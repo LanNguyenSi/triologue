@@ -109,12 +109,11 @@ export const MessageList: React.FC<MessageListProps> = ({
     });
   }, [roomId]);
 
-  // Feed rows are the user messages (system banners are not articles). Exactly
-  // one of them is the tab stop: the last one focused, else the newest.
-  const feedRowIds = useMemo(
-    () => messages.filter((m) => m.messageType !== "SYSTEM").map((m) => m.id),
-    [messages],
-  );
+  // Feed rows are every message of the room, system messages included: the
+  // feed requires an article per child, and a system row is a row like its
+  // siblings. Exactly one of them is the tab stop: the last one focused, else
+  // the newest.
+  const feedRowIds = useMemo(() => messages.map((m) => m.id), [messages]);
   const feedPosition = useMemo(
     () => new Map(feedRowIds.map((id, i) => [id, i + 1])),
     [feedRowIds],
@@ -325,7 +324,12 @@ export const MessageList: React.FC<MessageListProps> = ({
                 }`}
               >
                 {message.messageType === 'SYSTEM' ? (
-                  <SystemMessageBanner content={message.content} />
+                  <SystemMessageBanner
+                    message={message}
+                    rowTabStop={message.id === activeRowId}
+                    posInSet={feedPosition.get(message.id)}
+                    setSize={hasMoreMessages ? -1 : feedRowIds.length}
+                  />
                 ) : (
                   <MessageItem
                     message={message}
