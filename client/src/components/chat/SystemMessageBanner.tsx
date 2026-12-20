@@ -13,9 +13,9 @@ import { useRovingContent } from "./useRovingContent";
  * requires an article per child, so a banner that is not a row makes the whole
  * feed an ARIA violation as soon as its content holds a link.
  *
- * The row shows no sender and no actions, so its accessible name says only
- * what the visible row says: system message and time. The description is the
- * rendered text (an approval request is stored as JSON).
+ * The row shows no sender and has no actions. Its accessible name is a label
+ * and the time, both visually hidden, and claims no sender. The description is
+ * the rendered text (an approval request is stored as JSON).
  */
 export const SystemMessageBanner: React.FC<{
   message: Message;
@@ -59,8 +59,8 @@ export const SystemMessageBanner: React.FC<{
           ? 'bg-gray-800/50 border-gray-700/40 text-gray-400'
           : 'bg-gray-50 border-gray-200 text-gray-500'
       }`;
-  // The focus ring the sibling rows show; `relative` keeps the ring on the
-  // scroller's containing block like on every other row.
+  // The focus ring the sibling rows show; `relative` makes the row the
+  // containing block of its visually hidden name and time.
   const rowRing = `relative outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 ${
     isDark ? 'focus-visible:ring-offset-gray-900' : 'focus-visible:ring-offset-white'
   }`;

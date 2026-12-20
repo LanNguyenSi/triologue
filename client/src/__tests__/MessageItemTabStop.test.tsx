@@ -760,8 +760,12 @@ describe("feed semantics of a row", () => {
 
   it("the set size is unknown (-1) while older messages can still be loaded, and counts every message once they cannot", () => {
     store.hasMoreMessages = true;
-    render(<Harness />);
-    expect(rowOf(1).getAttribute("aria-setsize")).toBe("-1");
+    render(
+      <Harness
+        messages={[...four, mk("sys", alice, 1, { messageType: "SYSTEM", content: "plain system text" })]}
+      />,
+    );
+    expect(rows().map((r) => r.getAttribute("aria-setsize"))).toEqual(["-1", "-1", "-1", "-1", "-1"]);
     cleanup();
 
     store.hasMoreMessages = false;

@@ -74,21 +74,24 @@ describe("SystemMessageBanner bell", () => {
 
 describe("the banner is a row of the feed", () => {
   it.each([
-    ["en", "Room was archived", "System message"],
-    ["en", approvalContent, "System message"],
-    ["de", "Room was archived", "Systemnachricht"],
-    ["de", approvalContent, "Systemnachricht"],
+    ["en", "Room was archived", "System message 5 min ago"],
+    ["en", approvalContent, "System message 5 min ago"],
+    ["de", "Room was archived", "Systemnachricht vor 5 Min"],
+    ["de", approvalContent, "Systemnachricht vor 5 Min"],
   ])(
     "%s / %s variant: named as a system message with its time, not by its sender",
-    (lang, content, label) => {
+    (lang, content, name) => {
       localStorage.setItem("triologue_language", lang);
       renderBanner(content);
 
       // The row shows no sender, so its name must not claim one.
       expect(screen.queryByRole("article", { name: /Ice Agent/ })).toBeNull();
-      // aria-labelledby joins the label and the time: "<label> <time>".
-      expect(screen.getByRole("article", { name: new RegExp(`^${label} `) })).toBe(row());
-      expect(screen.getByRole("article", { name: new RegExp(`^${label} .*\\d`) })).toBe(row());
+      // aria-labelledby joins the label and the formatted time.
+      expect(screen.getByRole("article", { name })).toBe(row());
+      // The banner shows neither: both parts stay visually hidden.
+      for (const id of (row().getAttribute("aria-labelledby") as string).split(" ")) {
+        expect(document.getElementById(id)?.className).toBe("sr-only");
+      }
     },
   );
 
