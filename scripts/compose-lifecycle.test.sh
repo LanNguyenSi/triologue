@@ -109,6 +109,85 @@ check_makefile() {
   return "$bad"
 }
 
+# The restart-api target's recipe: the tab-indented lines after `restart-api:`.
+restart_api_block() {
+  awk '/^restart-api:/{f=1; next} f && /^\t/{print; next} f && !/^\t/{f=0} f' "$1"
+}
+
+# `make restart-api` restarts only the api, then waits for health through the
+# shared status target (which already carries the wait-healthy.sh check above),
+# and must never stop, restart, recreate or take down postgres or redis.
+check_restart_api() {
+  local file="$1" block bad=0
+  block="$(restart_api_block "$file")"
+  if [ -z "$block" ]; then
+    echo "no restart-api target found"
+    return 1
+  fi
+  if ! printf '%s\n' "$block" | grep -qF '$(COMPOSE) restart api'; then
+    echo "restart-api does not restart the api with the compose variable"
+    bad=1
+  fi
+  if ! printf '%s\n' "$block" | grep -qF '$(MAKE) status'; then
+    echo "restart-api does not end in status, so it does not wait for health"
+    bad=1
+  fi
+  if printf '%s\n' "$block" | grep -Eq 'postgres|redis|[[:space:]]down([[:space:]]|$)|[[:space:]]stop([[:space:]]|$)'; then
+    echo "restart-api must not stop, restart, recreate or take down postgres or redis: $(printf '%s' "$block" | tr '\n' ';')"
+    bad=1
+  fi
+  return "$bad"
+}
+
+# The `redis:` service block: its indented lines up to the next top-level key.
+redis_block() {
+  awk '/^  redis:$/{f=1; next} f && /^  [^ ]/{f=0} f' "$1"
+}
+
+# Redis runs with a maximum memory and the noeviction policy: at the bound it
+# refuses writes rather than evicting, so a mention counter is never silently
+# reset and a presence entry is never dropped early. Every other policy
+# (allkeys-lru, volatile-*) could evict those keys. Both compose files must set
+# it; only production carries the container mem_limit above maxmemory.
+check_redis_bound() {
+  local file="$1" block bad=0
+  block="$(redis_block "$file" | grep -v '^[[:space:]]*#')"
+  if [ -z "$block" ]; then
+    echo "no redis service found"
+    return 1
+  fi
+  if ! printf '%s\n' "$block" | grep -q -- '--maxmemory'; then
+    echo "redis command does not set --maxmemory"
+    bad=1
+  fi
+  if ! printf '%s\n' "$block" | grep -q '256mb'; then
+    echo "redis maxmemory is not 256mb"
+    bad=1
+  fi
+  if ! printf '%s\n' "$block" | grep -q -- '--maxmemory-policy'; then
+    echo "redis command does not set --maxmemory-policy"
+    bad=1
+  fi
+  if ! printf '%s\n' "$block" | grep -q 'noeviction'; then
+    echo "redis maxmemory-policy is not noeviction"
+    bad=1
+  fi
+  if printf '%s\n' "$block" | grep -Eq 'allkeys|volatile-'; then
+    echo "redis eviction policy would drop live mention counters or presence keys"
+    bad=1
+  fi
+  return "$bad"
+}
+
+check_redis_mem_limit() {
+  local file="$1" block
+  block="$(redis_block "$file")"
+  if ! printf '%s\n' "$block" | grep -Eq '^[[:space:]]*mem_limit: 512m[[:space:]]*$'; then
+    echo "redis has no container mem_limit of 512m"
+    return 1
+  fi
+}
+
 # The compose grace period must be longer than the shutdown handler's close
 # timeout, otherwise docker kills the container before the handler proceeds.
 # Arguments: compose file, shutdown.ts.
@@ -202,6 +281,10 @@ guard "compose.dev: stop_grace_period is longer than the close timeout" check_gr
 guard "compose.dev: api start_period matches the image HEALTHCHECK" check_start_period "$DEV_COMPOSE_FILE" "$DOCKERFILE"
 guard "entrypoint: exec node dist/index.js" check_entrypoint "$ENTRYPOINT_FILE"
 guard "makefile: status waits for all four containers" check_makefile "$MAKEFILE"
+guard "makefile: restart-api restarts only the api and waits for health via status" check_restart_api "$MAKEFILE"
+guard "compose: redis is bounded to 256mb with noeviction" check_redis_bound "$COMPOSE_FILE"
+guard "compose: redis carries a 512m container limit above maxmemory" check_redis_mem_limit "$COMPOSE_FILE"
+guard "compose.dev: redis is bounded to 256mb with noeviction" check_redis_bound "$DEV_COMPOSE_FILE"
 
 # ── Negative controls: each check must fail on a mutated copy ───────────────
 
@@ -345,6 +428,58 @@ else
     guard "control: health timeout check accepts a default equal to the ${compose_sp}s start_period" \
       check_health_timeout "$COMPOSE_FILE" "$mut/wait-healthy-equal-timeout.sh"
   fi
+fi
+
+# restart-api controls: the target must restart only the api and end in status.
+sed 's/^\t\$(COMPOSE) restart api$/& postgres/' "$MAKEFILE" > "$mut/Makefile-restart-postgres"
+if out="$(check_restart_api "$mut/Makefile-restart-postgres" 2>&1)"; then
+  fail "control: restart-api check passed a target that restarts postgres too"
+else
+  pass "control: restart-api check fails a target that restarts postgres too"
+fi
+
+awk 'BEGIN{t="\t"; s=t"@$(MAKE) status"} /^restart-api:/{print; f=1; next} f && index($0,s)>0 {next} f && /^\t/{print; next} f{f=0} !f{print}' "$MAKEFILE" > "$mut/Makefile-restart-no-status"
+if ! grep -qF "$(printf '\t')$(printf '@$(MAKE) status')" "$mut/Makefile-restart-no-status" || out="$(check_restart_api "$mut/Makefile-restart-no-status" 2>&1)"; then
+  fail "control: restart-api check passed a target with no health wait"
+else
+  pass "control: restart-api check fails a target with no health wait"
+fi
+
+sed 's/^\t\$(COMPOSE) restart api$/\t$(COMPOSE) down/' "$MAKEFILE" > "$mut/Makefile-restart-down"
+if out="$(check_restart_api "$mut/Makefile-restart-down" 2>&1)"; then
+  fail "control: restart-api check passed a target that takes the stack down"
+else
+  pass "control: restart-api check fails a target that takes the stack down"
+fi
+
+# redis bound controls: a policy that evicts, a missing maxmemory, or a policy
+# drift on the dev file must all fail the bound check.
+sed 's/noeviction/allkeys-lru/' "$COMPOSE_FILE" > "$mut/compose-redis-lru.yml"
+if out="$(check_redis_bound "$mut/compose-redis-lru.yml" 2>&1)"; then
+  fail "control: redis bound check passed an allkeys-lru policy"
+else
+  pass "control: redis bound check fails an allkeys-lru policy"
+fi
+
+sed '/--maxmemory/d' "$COMPOSE_FILE" > "$mut/compose-redis-nomax.yml"
+if out="$(check_redis_bound "$mut/compose-redis-nomax.yml" 2>&1)"; then
+  fail "control: redis bound check passed a redis without --maxmemory"
+else
+  pass "control: redis bound check fails a redis without --maxmemory"
+fi
+
+sed 's/noeviction/volatile-ttl/' "$DEV_COMPOSE_FILE" > "$mut/compose-dev-redis-ttl.yml"
+if out="$(check_redis_bound "$mut/compose-dev-redis-ttl.yml" 2>&1)"; then
+  fail "control: redis bound check passed a dev volatile-ttl policy"
+else
+  pass "control: redis bound check fails a dev volatile-ttl policy"
+fi
+
+sed '/^    mem_limit: 512m$/d' "$COMPOSE_FILE" > "$mut/compose-redis-nolimit.yml"
+if out="$(check_redis_mem_limit "$mut/compose-redis-nolimit.yml" 2>&1)"; then
+  fail "control: redis mem_limit check passed a redis without the 512m limit"
+else
+  pass "control: redis mem_limit check fails a redis without the 512m limit"
 fi
 
 echo ""

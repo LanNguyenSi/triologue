@@ -21,7 +21,6 @@ interface AuthenticatedSocket extends Socket {
 interface RedisLike {
   sAdd(key: string, value: string): Promise<unknown>;
   sRem(key: string, value: string): Promise<unknown>;
-  setEx(key: string, seconds: number, value: string): Promise<unknown>;
 }
 
 interface MessageData {
@@ -420,20 +419,9 @@ export function socketHandler(
           logger.warn(`Failed to create mention inbox items: ${error}`);
         });
 
-        // Store in Redis for caching. The message was already created and
-        // broadcast above, so this is a best-effort cache warm, not part of
-        // the send's success/failure. Caught locally (like
-        // createMentionInboxItems above) rather than left to the outer
-        // try/catch: the redis client (index.ts, agent-tasks 60efd603) sets
-        // disableOfflineQueue: true, so a Redis outage now makes this reject
-        // immediately instead of queuing — letting that fall through to the
-        // outer catch would emit "Failed to send message" to a sender whose
-        // message actually succeeded.
-        await redis
-          .setEx(`message:${message.id}`, 3600, JSON.stringify(message))
-          .catch((error) => {
-            logger.warn(`Failed to cache message ${message.id} in Redis:`, error);
-          });
+        // No message cache in Redis: the message is stored in Postgres and
+        // broadcast above. Redis runs with a memory bound and the noeviction
+        // policy, so it holds only presence and the mention counters.
 
         // AI webhook dispatch disabled — Agent Gateway handles all routing.
       } catch (error) {

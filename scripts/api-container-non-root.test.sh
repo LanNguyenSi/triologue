@@ -164,6 +164,19 @@ const uploadMounts = (Array.isArray(devApi.volumes) ? devApi.volumes : []).map((
 if (uploadMounts.length !== 1) fail(`FAIL: docker-compose.dev.yml: api must mount /app/uploads exactly once, found ${uploadMounts.length}`);
 else if (uploadMounts[0].type === "bind" || /^[./~$]/.test(uploadMounts[0].source)) fail(`FAIL: docker-compose.dev.yml: api /app/uploads must be a named volume, not the host path ${uploadMounts[0].source}`);
 else if (!Object.prototype.hasOwnProperty.call(docs["docker-compose.dev.yml"].volumes || {}, uploadMounts[0].source)) fail(`FAIL: docker-compose.dev.yml: api /app/uploads volume ${uploadMounts[0].source} is not declared under volumes`);
+// Production api keeps /app/logs (winston error.log, combined.log) in a named
+// volume, so the logs survive an api container recreate and a fresh or existing
+// host needs no chown (Docker seeds a new empty volume from the image's node-owned
+// /app/logs, uid 1000). A host bind mount would need a chown, so it is refused.
+const prodApi = ((docs["docker-compose.yml"] || {}).services || {}).api || {};
+const logMounts = (Array.isArray(prodApi.volumes) ? prodApi.volumes : []).map((v) => {
+  if (v && typeof v === "object") return { target: String(v.target || ""), source: String(v.source || ""), type: String(v.type || "") };
+  const [source, target] = String(v).split(":");
+  return { target: target || "", source, type: /^[./~$]/.test(source) ? "bind" : "volume" };
+}).filter((m) => m.target === "/app/logs");
+if (logMounts.length !== 1) fail(`FAIL: docker-compose.yml: api must mount /app/logs exactly once, found ${logMounts.length}`);
+else if (logMounts[0].type === "bind" || /^[./~$]/.test(logMounts[0].source)) fail(`FAIL: docker-compose.yml: api /app/logs must be a named volume, not the host path ${logMounts[0].source}`);
+else if (!Object.prototype.hasOwnProperty.call((docs["docker-compose.yml"] || {}).volumes || {}, logMounts[0].source)) fail(`FAIL: docker-compose.yml: api /app/logs volume ${logMounts[0].source} is not declared under volumes`);
 if (bad === 0) console.log("ok: no findings");
 process.exit(bad ? 1 : 0);
 NODE
@@ -237,6 +250,9 @@ control dev-no-cap-drop docker-compose.dev.yml '/^    cap_drop: \[ALL\]$/d' '^  
 control dev-uploads-bind docker-compose.dev.yml 's|^      - uploads_data:/app/uploads$|      - ./server/uploads:/app/uploads|' '^      - uploads_data:/app/uploads$' 'must be a named volume'
 control dev-uploads-undeclared docker-compose.dev.yml '/^  uploads_data:$/,+1d' '^  uploads_data:$' 'is not declared under volumes'
 control dev-uploads-unmounted docker-compose.dev.yml '/^      - uploads_data:\/app\/uploads$/d' '^      - uploads_data:/app/uploads$' 'must mount /app/uploads exactly once'
+control prod-logs-bind docker-compose.yml 's|^      - api_logs:/app/logs$|      - ./server/logs:/app/logs|' '^      - api_logs:/app/logs$' '/app/logs must be a named volume'
+control prod-logs-undeclared docker-compose.yml '/^  api_logs:$/,+1d' '^  api_logs:$' '/app/logs volume api_logs is not declared under volumes'
+control prod-logs-unmounted docker-compose.yml '/^      - api_logs:\/app\/logs$/d' '^      - api_logs:/app/logs$' 'must mount /app/logs exactly once'
 
 # A compose build.target names the stage that runs: a target stage without USER
 # must fail even when the last stage of the file has one.

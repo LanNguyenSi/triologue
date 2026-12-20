@@ -50,6 +50,15 @@ services:
   redis:
     image: redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
     container_name: triologue-redis
+    # Memory bound with a policy that never drops a live key. maxmemory 256mb is
+    # the Redis-internal maximum; noeviction means that at the bound Redis refuses
+    # writes (INCR/SET answer OOM) instead of evicting to stay under it, so a
+    # mention counter (mention:budget:<user>:<day>) is never silently reset and a
+    # presence entry (online_users, agent_presence:<id>) is never dropped early.
+    # allkeys-lru/volatile-* would evict those keys; the removed message cache is
+    # what keeps normal use far below 256mb. RDB snapshots and the unprivileged
+    # redis user are unchanged (only these two options are passed to redis-server).
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
     networks:
@@ -61,6 +70,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    # Container ceiling of 512m, a ceiling against runaway use and not a measured
+    # figure: it stays clearly above the 256mb Redis maximum because an RDB
+    # snapshot forks the process and the child needs extra memory above maxmemory.
+    mem_limit: 512m
     logging:
       driver: json-file
       options:
@@ -106,6 +119,14 @@ services:
     volumes:
       - ./server/uploads:/app/uploads
       - api_data:/app/data
+      # Application logs (winston: error.log, combined.log) in a named volume, so
+      # they survive an api container recreate; a fresh or existing host needs no
+      # chown (Docker seeds a new empty volume from the image's node-owned
+      # /app/logs, uid 1000). A host bind mount would need one. Bounded by size
+      # only (winston maxsize/maxFiles, see server/src/utils/logger.ts), not by
+      # time, and not part of a backup. Container output (make logs-api) is still
+      # lost on a recreate; see docs/deployment.md "Application logs".
+      - api_logs:/app/logs
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3001/api/health"]
       interval: 30s
@@ -183,4 +204,6 @@ volumes:
   redis_data:
     driver: local
   api_data:
+    driver: local
+  api_logs:
     driver: local

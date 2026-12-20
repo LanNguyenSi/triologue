@@ -5,7 +5,7 @@ set -e
 # image would pass the healthcheck and then fail every upload, so refuse to
 # start and say how to fix it (docs/deployment.md, "Existing hosts").
 uid="$(id -u)"
-fix="chown -R 1000:1000 <host directory or volume behind %s> (server/uploads for /app/uploads, the api_data volume for /app/data), see docs/deployment.md 'Existing hosts: the api runs as uid 1000'"
+fix="chown -R 1000:1000 <host directory or volume behind %s> (server/uploads for /app/uploads, the api_data volume for /app/data, the api_logs volume for /app/logs), see docs/deployment.md 'Existing hosts: the api runs as uid 1000'"
 for dir in /app/uploads /app/data /app/logs; do
   probe="$dir/.write-probe.$$"
   # The redirection sits in a subshell: in dash a failed redirection on the
@@ -16,8 +16,8 @@ for dir in /app/uploads /app/data /app/logs; do
     exit 1
   fi
   rm -f "$probe"
-  # A non-recursive chown leaves root-owned files behind (mention-limits.json);
-  # -print -quit stops at the first one, so a large uploads dir stays cheap.
+  # A non-recursive chown leaves root-owned files behind (one an earlier root
+  # run left in the volume); -print -quit stops at the first, so a large dir is cheap.
   stray="$(find "$dir" ! -user "$uid" -print -quit 2>/dev/null)"
   if [ -n "$stray" ]; then
     # shellcheck disable=SC2059

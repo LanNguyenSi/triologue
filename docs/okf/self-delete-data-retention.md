@@ -96,8 +96,7 @@ The upload files of the removed attachment rows are unlinked after the commit
 by the same guarded helper as the other upload files (see Outside the
 database). The scope is every message the user sent, in any room, including
 rooms nobody else uses. Reactions other people left on those messages, their
-replies, and pin state stay; a message cached in Redis stays readable until
-its one hour expiry. No socket event is emitted for the change, so a client
+replies, and pin state stay. No socket event is emitted for the change, so a client
 that is connected to the room at that moment keeps showing the original
 content until it reloads the room. This window is kept on purpose: the
 messages are already gone from the database and every later fetch returns the
@@ -223,12 +222,16 @@ only. A later or stale write that names the id again is not prevented.
 
 - **Logs.** `logs/combined.log` and `logs/error.log` (winston,
   `server/src/utils/logger.ts`) can contain usernames, user ids and invitee
-  emails. They are rotated by size only (10 MB, 5 files each); nothing is
+  emails. They are bounded by size only (about 10 MB, at most 5 files each) and
+  have no time limit; because the api keeps them in a named volume they also
+  outlive a deploy (an api container recreate keeps them), so a username or an
+  invitee address written before a deploy is still on disk after it. Nothing is
   scrubbed on deletion.
-- **Redis.** Cached messages (`message:<id>`) expire after one hour; the
-  `online_users` presence set entry is removed when the user's last socket
-  disconnects.
-  Sockets that are already connected are not closed on deletion.
+- **Redis.** There is no message cache: a chat message is never written to
+  Redis. The `online_users` presence set entry is removed when the user's last
+  socket disconnects; the user's mention counter for the current UTC day is
+  removed after the commit (see Anonymised). Sockets that are already connected
+  are not closed on deletion.
 - **Upload files.** After the commit, best effort, the files in `server/uploads`
   of the `project_attachments` and `task_attachments` rows deleted with the
   user's own projects, and of the `message_attachments` rows deleted by the

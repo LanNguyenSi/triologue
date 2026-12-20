@@ -1547,12 +1547,14 @@ describe('socketHandler — reaction:add: message room membership + emoji bound'
 
 // ── redis offline-queue call-site audit (agent-tasks 60efd603) ─────────────
 //
-// index.ts's shared redis client now sets `disableOfflineQueue: true` (see
+// index.ts's shared redis client sets `disableOfflineQueue: true` (see
 // index-redis-offline-queue.test.ts for the client-option decision itself),
-// so a Redis outage makes sAdd/setEx/sRem reject immediately instead of
-// queuing. These tests pin that socketService's three call sites handle
-// that rejection without it becoming an unhandled rejection, aborting
-// unrelated cleanup, or producing an incorrect user-facing error.
+// so a Redis outage makes sAdd/sRem reject immediately instead of queuing.
+// These tests pin that socketService's two presence call sites handle that
+// rejection without it becoming an unhandled rejection, aborting unrelated
+// cleanup, or producing an incorrect user-facing error. The message:<id> cache
+// write (setEx) is gone: a message send touches no Redis key, which the
+// message:send case below guards.
 describe('socketHandler — redis command rejection is handled at every call site', () => {
   it('connection: an sAdd rejection does not abort the rest of connection setup', async () => {
     // Mutation target: remove the try/catch around the sAdd call in
@@ -1579,12 +1581,11 @@ describe('socketHandler — redis command rejection is handled at every call sit
     );
   });
 
-  it('message:send: a setEx rejection does not emit "Failed to send message" for an already-sent message', async () => {
-    // Mutation target: revert the setEx call in socketService.ts back to a
-    // bare `await` inside the handler's outer try/catch → this rejection is
-    // caught by that outer catch and incorrectly reports the send as failed
-    // even though the message was already created and broadcast.
-    (mockRedis.setEx as jest.Mock).mockRejectedValueOnce(new Error('client offline'));
+  it('message:send: stores and broadcasts the message and writes it to no Redis key', async () => {
+    // The message:<id> SETEX cache was removed: nothing read it and it grew the
+    // Redis keyspace without bound. A send must still store (Prisma) and
+    // broadcast (message:new) and writes nothing to Redis on the way: presence
+    // (sAdd on connect, sRem on disconnect) is the only use of this client.
     (prisma.roomParticipant.findMany as jest.Mock).mockResolvedValue([]);
     (prisma.roomParticipant.findUnique as jest.Mock).mockResolvedValue({
       userId: 'user-1',
@@ -1599,15 +1600,13 @@ describe('socketHandler — redis command rejection is handled at every call sit
     socket.username = 'testuser';
     socket.userType = 'HUMAN';
     await getConnectionHandler()(socket);
+    (mockRedis.setEx as jest.Mock).mockClear();
 
     await socket._trigger('message:send', { content: 'hello', roomId: 'room-1' });
 
     expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
     expect(toEmit).toHaveBeenCalledWith('message:new', expect.anything());
-    expect(socket.emit).not.toHaveBeenCalledWith(
-      'error',
-      expect.objectContaining({ message: expect.stringMatching(/failed to send message/i) }),
-    );
+    expect(mockRedis.setEx).not.toHaveBeenCalled();
   });
 
   it('disconnect: an sRem rejection does not abort the rest of disconnect cleanup', async () => {

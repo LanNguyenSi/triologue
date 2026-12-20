@@ -96,9 +96,9 @@ const redis = createClient({
   // duration rather than replayed as a delayed burst, and memory can't grow
   // with outage length. This is safe specifically because every caller of
   // this client is a fire-and-forget, best-effort side effect (presence
-  // tracking, message-cache warm), never a value the request/response path
+  // tracking), never a value the request/response path
   // depends on — see the catch/try around each call site in
-  // services/socketService.ts (sAdd, setEx, sRem) for the audit this decision
+  // services/socketService.ts (sAdd, sRem) for the audit this decision
   // required. pluginManager exposes this same client on PluginContext.redis;
   // no builtin plugin calls it today, but a future one issuing redis commands
   // must handle the same now-immediate rejection.

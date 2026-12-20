@@ -44,6 +44,12 @@ printf '%s\n' "$*" >> "$here/calls.log"
 last="${*: -1}"
 mode="$(cat "$here/mode")"
 kind=other
+# restart-api calls (matched on the whole argument string).
+case "$*" in
+  "restart api") kind=restart_api ;;
+  *"up -d --force-recreate --no-deps frontend") kind=frontend ;;
+  "ps") kind=ps ;;
+esac
 case "$last" in
   *"prisma migrate deploy"*) kind=deploy ;;
   *"migrate resolve --rolled-back 20260221_agent_visibility"*) kind=resolve_agent ;;
@@ -58,6 +64,14 @@ case "$mode:$kind" in
     ;;
   fail-all-deploys:deploy)
     echo "STUB deploy error: simulated migrate deploy failure" >&2
+    exit 1
+    ;;
+  restart-fails:restart_api)
+    echo "STUB restart error: simulated api restart failure" >&2
+    exit 1
+    ;;
+  frontend-fails:frontend)
+    echo "STUB frontend error: simulated frontend recreate failure" >&2
     exit 1
     ;;
 esac
@@ -200,6 +214,92 @@ guard_case "first deploy fails, MIGRATE_RECOVERY=1 in the environment: recovery,
 guard_case "first deploy fails, MIGRATE_RECOVERY=1 as a make variable: recovery, second deploy succeeds" b_on_second_ok "$MAKEFILE" "-" "1"
 guard_case "first deploy fails, environment 0 but make variable 1: the make variable wins" b_on_second_ok "$MAKEFILE" "0" "1"
 guard_case "opt-in and the second deploy fails too: target fails after the recovery" b_on_second_fail "$MAKEFILE" "-" "1"
+
+# ── The restart-api target ──────────────────────────────────────────────────
+#
+# make restart-api must restart only the api (never postgres/redis), then
+# force-recreate the frontend (nginx re-resolves the api address), then end in
+# `make status` so it waits for health and fails when the api is not healthy.
+# The compose stub logs every call's arguments; scenarios assert on that log and
+# on the exit code. No Docker is needed: the health wait is either stopped early
+# by a failing compose call, or reached through status with a tiny timeout that
+# fails fast on the absent triologue-api container.
+
+# invoke_api <target> <mode> <makefile> [extra make args...]
+invoke_api() {
+  local target="$1" mode="$2" makefile="$3"; shift 3
+  local dir
+  dir="$(mktemp -d "$WORKDIR/case.XXXXXXXX")"
+  printf '%s' "$mode" > "$dir/mode"
+  cp "$STUB" "$dir/compose"
+  chmod +x "$dir/compose"
+  STATUS=0
+  OUT="$(make -s -C "$ROOT" -f "$makefile" "$target" "COMPOSE=$dir/compose" "$@" 2>&1)" || STATUS=$?
+  LOG="$(cat "$dir/calls.log" 2>/dev/null || true)"
+}
+
+b_restart_order() { # api restarted first, frontend recreated second, never postgres/redis/down
+  local mf="$1" bad=0 first second
+  invoke_api restart-api frontend-fails "$mf"
+  if [ "$STATUS" -eq 0 ]; then echo "exit code 0, expected non-zero (frontend recreate failed)"; bad=1; fi
+  first="$(printf '%s\n' "$LOG" | sed -n '1p')"
+  second="$(printf '%s\n' "$LOG" | sed -n '2p')"
+  if [ "$first" != "restart api" ]; then echo "first compose call is '$first', expected 'restart api'"; bad=1; fi
+  if [ "$second" != "up -d --force-recreate --no-deps frontend" ]; then echo "second compose call is '$second', expected the frontend recreate"; bad=1; fi
+  if printf '%s\n' "$LOG" | grep -Eq 'postgres|redis|[[:space:]]down[[:space:]]|^down[[:space:]]'; then
+    echo "restart-api touched postgres, redis or down: $(printf '%s' "$LOG" | tr '\n' ';')"; bad=1
+  fi
+  return "$bad"
+}
+
+b_restart_restart_fails() { # a failing api restart aborts before the frontend recreate and the health wait
+  local mf="$1" bad=0 n
+  invoke_api restart-api restart-fails "$mf"
+  if [ "$STATUS" -eq 0 ]; then echo "exit code 0, expected non-zero (api restart failed)"; bad=1; fi
+  n="$(printf '%s\n' "$LOG" | grep -c . || true)"
+  if [ "$n" != 1 ]; then echo "expected only the restart api call, got: $(printf '%s' "$LOG" | tr '\n' ';')"; bad=1; fi
+  if printf '%s\n' "$LOG" | grep -q 'frontend'; then echo "the frontend was recreated although the api restart failed"; bad=1; fi
+  return "$bad"
+}
+
+b_restart_reaches_status() { # all compose calls ok: delegates the health wait to status (its compose ps) and fails when the api is not healthy
+  local mf="$1" bad=0
+  invoke_api restart-api restart-ok "$mf" HEALTH_TIMEOUT=1 HEALTH_INTERVAL=1
+  if [ "$STATUS" -eq 0 ]; then echo "exit code 0, expected non-zero (no healthy triologue-api container)"; bad=1; fi
+  if ! printf '%s\n' "$LOG" | grep -qx 'restart api'; then echo "no 'restart api' call in the log"; bad=1; fi
+  if ! printf '%s\n' "$LOG" | grep -qx 'up -d --force-recreate --no-deps frontend'; then echo "no frontend recreate in the log"; bad=1; fi
+  if ! printf '%s\n' "$LOG" | grep -qx 'ps'; then echo "status (compose ps) was not reached, so it does not wait for health"; bad=1; fi
+  if printf '%s\n' "$LOG" | grep -Eq 'postgres|redis'; then echo "restart-api touched postgres or redis"; bad=1; fi
+  return "$bad"
+}
+
+guard_case "restart-api restarts the api then recreates the frontend, never postgres/redis" b_restart_order "$MAKEFILE"
+guard_case "restart-api aborts when the api restart fails" b_restart_restart_fails "$MAKEFILE"
+guard_case "restart-api waits for health through status and fails when the api is not healthy" b_restart_reaches_status "$MAKEFILE"
+
+# Negative controls for restart-api.
+mut_ra="$WORKDIR/mutated-restart"
+mkdir -p "$mut_ra"
+
+# The api restart must not be widened to postgres.
+awk 'index($0, "$(COMPOSE) restart api") && !m { sub(/ restart api/, " restart api postgres"); m=1 } { print }' "$MAKEFILE" > "$mut_ra/Makefile-restart-postgres"
+control_case "a Makefile that restarts postgres with the api" b_restart_order "$mut_ra/Makefile-restart-postgres"
+control_case "a Makefile that restarts postgres with the api (status scenario)" b_restart_reaches_status "$mut_ra/Makefile-restart-postgres"
+
+# Without the status delegation there is no health wait and no failure signal.
+# Delete the @$(MAKE) status line only inside the restart-api target (several
+# other targets end in status too), so the control really changes restart-api.
+awk '
+  /^restart-api:/ { inra = 1 }
+  /^[a-zA-Z0-9_-]+:/ && !/^restart-api:/ { inra = 0 }
+  inra && /\t@\$\(MAKE\) status/ { next }
+  { print }
+' "$MAKEFILE" > "$mut_ra/Makefile-no-status-wait"
+if grep -q '@$(MAKE) status' "$mut_ra/Makefile-no-status-wait" && cmp -s "$mut_ra/Makefile-no-status-wait" "$MAKEFILE"; then
+  echo "ERROR: control no-status-wait: the mutation changed nothing" >&2
+  exit 2
+fi
+control_case "a restart-api that does not wait for health through status" b_restart_reaches_status "$mut_ra/Makefile-no-status-wait"
 
 # ── Negative controls: each check must fail on a mutated copy ───────────────
 

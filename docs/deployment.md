@@ -33,6 +33,15 @@ not also a prerequisite of `deploy`, which would run the same wait twice.
 `redis` (data volumes stay), so use it only when you want that outage, for
 example after changing a setting the running containers read at start only.
 
+`make restart-api` restarts only the `api` (see
+[An unhealthy or hanging api](#an-unhealthy-or-hanging-api)): it runs
+`docker compose restart api`, which never stops or recreates `postgres` or
+`redis`, then force-recreates the `frontend` (its nginx resolves the api address
+once at start and would otherwise keep proxying to the old address), and ends in
+`status`, so it waits for health and fails when the api does not become healthy.
+Like every plain `restart`, it does not re-read a changed `.env` or apply
+changed settings; use `make update` for that.
+
 `status` no longer sleeps a fixed number of seconds: it waits through
 `scripts/wait-healthy.sh` for the `triologue-api`, `triologue-frontend`,
 `triologue-postgres` and `triologue-redis` containers, polling every
@@ -791,6 +800,129 @@ rule: every run rewrites the file, so the first deploy (or a manual
 that finds no difference replaces DRIFT with OK and the `FAIL` lines stop. A
 drift that is fixed by hand stays reported until such a run, because the check
 only reads the last record and does not query the database itself.
+
+## Redis keys and the memory bound
+
+The api keeps only small live state in Redis. There is no message cache: a chat
+message is stored in Postgres and broadcast over the socket, and is never
+written to a Redis key. Every key the api uses, and how long it lives:
+
+| Key | Shape | Lifetime |
+| --- | --- | --- |
+| `online_users` | set, one member per signed-in user id | no expiry; a member is added on the user's first socket connect (`SADD`) and removed on their last socket disconnect (`SREM`) |
+| `agent_presence:<agentUserId>` | JSON string, the last status the agent reported | a TTL, default 120 seconds, accepted between 30 and 300; refreshed by each presence write, and gone when the agent stops writing it |
+| `mention:budget:<user id>:<UTC day>` | counter (string) of mentions the user spent today | set to expire at the next UTC midnight (`EXPIREAT`), so the budget resets daily |
+
+Redis is started with a 256 MB maximum (`maxmemory 256mb`) and the
+`noeviction` policy, in both `docker-compose.yml` and
+`docker-compose.dev.yml` (`docker-compose.yml` also caps the container at
+512 MB, above `maxmemory`, so Redis refuses writes at its own limit before the
+container is ever OOM-killed). These are set in the compose `command:`, not by
+an env var.
+
+Nothing may be evicted. The three keys above are live state, not a cache that
+can be dropped: evicting a `mention:budget:` counter silently resets that
+user's daily mention limit, and evicting an `online_users` member or an
+`agent_presence:` key shows a user or agent as offline while they are still
+connected. Any other policy (`allkeys-lru`, `volatile-*`) would evict exactly
+these keys under memory pressure, so the server pins `noeviction`.
+
+At the 256 MB bound Redis refuses new writes rather than evicting, and this is
+survivable by design:
+
+- a refused mention-counter `INCR` makes the limiter allow the mention and log
+  a warning (`Mention limiter unavailable for user <id>, allowing the mention`).
+  This fail-open is documented, because the budget limits cost and is not a
+  security boundary;
+- a failed presence write leaves that user's or agent's entry stale until the
+  next write or disconnect (`SREM` and `PING` still succeed at the bound);
+- `GET /api/health` stays **healthy**: its Redis probe is a `PING`, which still
+  answers when Redis is full but up. (Redis being down entirely answers 200
+  `degraded`; Redis being full answers healthy.)
+
+To recognise the bound, look for OOM `command not allowed when used memory >
+'maxmemory'` errors in the api log, and check Redis directly:
+
+```bash
+docker exec triologue-redis redis-cli CONFIG GET maxmemory
+docker exec triologue-redis redis-cli CONFIG GET maxmemory-policy   # noeviction
+docker exec triologue-redis redis-cli INFO memory                   # used_memory vs maxmemory_human
+docker exec triologue-redis redis-cli INFO stats                    # evicted_keys must stay 0
+```
+
+A growing `used_memory` that tracks `maxmemory` with `evicted_keys` still 0
+means the bound is being hit. These keys are small and expire on their own, so
+hitting the bound points at a bug or an unexpectedly huge presence write, not at
+ordinary load; if it recurs, investigate before raising `maxmemory`.
+
+## Application logs
+
+The api writes its winston logs to `logs/combined.log` and `logs/error.log`,
+which inside the container are `/app/logs/combined.log` and
+`/app/logs/error.log`. In the production config `/app/logs` is a named volume
+(`api_logs`, host volume `triologue_api_logs`), not a bind mount, so the files
+are **not** in the checkout.
+
+They are bounded by size only: winston rotates each file at about 10 MB and
+keeps at most 5 files per log. The newest lines are always in `error.log` and
+`combined.log`; older ones move to `error1.log` to `error4.log` and
+`combined1.log` to `combined4.log`. So the whole log
+set stays around 100 MB. There is no time-based rotation and no entry is ever
+scrubbed, which matters because these files can contain usernames, user ids and
+invitee email addresses.
+
+Because the volume is named, the logs survive an api container recreate (a
+`make update`, `make restart` or `make restart-api` keeps them), and a fresh
+host needs no `chown` (the volume starts empty and the api's `node` user creates
+the files). They are **not** part of a backup: `scripts/backup.sh` saves
+Postgres, the uploads and the `api_data` volume, never this one, so a restored host comes up with
+no old logs.
+
+Read the live logs through the api container:
+
+```bash
+make logs-api                                        # the container's stdout/stderr
+docker exec triologue-api tail -n 200 /app/logs/error.log
+```
+
+`make logs-api` (and `docker compose logs api`) show the container's own
+stdout stream, which is the Docker `json-file` driver's log and is separate from
+the winston files; that output is lost when the api container is recreated. The
+winston files in the volume are not. To read the winston files even when the api
+container is not running, mount the volume in a throwaway container:
+
+```bash
+docker run --rm -v triologue_api_logs:/logs:ro alpine tail -n 200 /logs/combined.log
+```
+
+## An unhealthy or hanging api
+
+Docker does not restart a container that is running but unhealthy. The
+`restart: unless-stopped` policy only relaunches a container that **exits**; an
+api process that hangs (still running, healthcheck failing) is never
+auto-restarted, and the healthcheck (`curl -f http://localhost:3001/api/health`)
+fails on any 5xx. A container that has actually exited (an unhandled crash, an
+OOM kill) is restarted by the policy on its own.
+
+Before restarting the api, check whether Postgres is the real problem. While
+Postgres is down or refusing queries the api healthcheck gets a 503 and the api
+shows unhealthy, but restarting the api does not help: fix Postgres first
+(`make status` shows the postgres container's health). The api is also `degraded`
+(not unhealthy) when only Redis is down; that alone does not warrant a restart.
+
+To restart only the api, leaving Postgres and Redis running, use:
+
+```bash
+make restart-api
+```
+
+This runs `docker compose restart api`, force-recreates the `frontend` (its
+nginx caches the api address and would otherwise keep proxying to a dead one),
+and finishes in `make status`, so it waits for the api to turn healthy and fails
+if it never does. Like any plain `docker compose restart`, it reuses the running
+container's configuration, so it does **not** pick up a changed `.env` or
+compose settings. For a configuration change use `make update`, and for a full
+stop of every service use `make restart`.
 
 ## Log rotation
 

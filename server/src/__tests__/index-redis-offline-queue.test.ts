@@ -4,7 +4,7 @@
  * runtime context) used node-redis's DEFAULT offline command queue, which
  * buffers every command issued while disconnected/reconnecting and replays
  * them all in one burst on reconnect. During a long Redis outage this let
- * socketService's presence writes (sAdd/setEx/sRem — fire-and-forget,
+ * socketService's presence writes (sAdd/sRem — fire-and-forget,
  * best-effort side effects that nothing in the request/response path blocks
  * on) queue unbounded in memory and later apply as a burst of by-then-stale
  * commands against the "online_users" set (phantom presence entries, plus
@@ -26,7 +26,7 @@
  * rooms-redis-offline.test.ts's approach, so it reproduces the actual
  * node-redis mechanism rather than asserting against a mock's behavior. The
  * call sites that now handle this immediate rejection (services/socketService.ts's
- * sAdd/setEx/sRem) are pinned separately in socketService.test.ts.
+ * sAdd/sRem) are pinned separately in socketService.test.ts.
  *
  * Mutation-testability: removing `disableOfflineQueue: true` from index.ts's
  * createClient() call makes sAdd's promise never settle within
