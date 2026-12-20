@@ -222,8 +222,8 @@ guard_case "opt-in and the second deploy fails too: target fails after the recov
 # `make status` so it waits for health and fails when the api is not healthy.
 # The compose stub logs every call's arguments; scenarios assert on that log and
 # on the exit code. No Docker is needed: the health wait is either stopped early
-# by a failing compose call, or reached through status with a tiny timeout that
-# fails fast on the absent triologue-api container.
+# by a failing compose call, or reached through status with a tiny timeout and a
+# docker stub on PATH that reports every container as not found.
 
 # invoke_api <target> <mode> <makefile> [extra make args...]
 invoke_api() {
@@ -233,8 +233,13 @@ invoke_api() {
   printf '%s' "$mode" > "$dir/mode"
   cp "$STUB" "$dir/compose"
   chmod +x "$dir/compose"
+  # A docker whose inspect fails: status reports every container as not found,
+  # whatever stack runs on this machine.
+  mkdir "$dir/bin"
+  printf '#!/bin/sh\nexit 1\n' > "$dir/bin/docker"
+  chmod +x "$dir/bin/docker"
   STATUS=0
-  OUT="$(make -s -C "$ROOT" -f "$makefile" "$target" "COMPOSE=$dir/compose" "$@" 2>&1)" || STATUS=$?
+  OUT="$(PATH="$dir/bin:$PATH" make -s -C "$ROOT" -f "$makefile" "$target" "COMPOSE=$dir/compose" "$@" 2>&1)" || STATUS=$?
   LOG="$(cat "$dir/calls.log" 2>/dev/null || true)"
 }
 

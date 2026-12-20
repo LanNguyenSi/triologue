@@ -271,6 +271,56 @@ else
   fail "control: target-stage failed, but not with 'stage other): no USER': $out"
 fi
 
+# ── The entrypoint's writability refusal ─────────────────────────────────────
+#
+# The real server/entrypoint.sh, with /app/ pointed at a temp tree and cut off
+# after its directory check (the rest needs a database), run as the caller. A
+# directory the caller cannot write must stop it with exit 1 and a FATAL line
+# that names the directory and, for the log directory, the api_logs volume. Not
+# run as root: root writes to a 555 directory. A foreign owner cannot be set
+# without root either, so only the unwritable case is covered.
+
+entrypoint_run() { # entrypoint_run <case name> <directory to make unwritable or "none">
+  local name="$1" locked="$2" tree script
+  tree="$WORKDIR/ep-$name"
+  mkdir -p "$tree/uploads" "$tree/data" "$tree/logs"
+  if [ "$locked" != "none" ]; then chmod 555 "$tree/$locked"; fi
+  script="$WORKDIR/ep-$name.sh"
+  if [ "$(grep -c '^echo "Waiting for database..."$' "$ROOT/server/entrypoint.sh")" -ne 1 ]; then
+    echo "ERROR: entrypoint case $name: the cut-off anchor is not in server/entrypoint.sh exactly once" >&2
+    exit 2
+  fi
+  sed -e "s#/app/#$tree/#g" -e '/^echo "Waiting for database..."$/,$d' "$ROOT/server/entrypoint.sh" > "$script"
+  EP_STATUS=0
+  EP_OUT="$(sh "$script" 2>&1)" || EP_STATUS=$?
+  if [ "$locked" != "none" ]; then chmod 755 "$tree/$locked"; fi
+  EP_TREE="$tree"
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP: entrypoint refusal cases need a non-root caller"
+else
+  entrypoint_run all-writable none
+  if [ "$EP_STATUS" -eq 0 ] && [ -z "$EP_OUT" ]; then
+    pass "entrypoint: writable uploads, data and logs directories pass the check"
+  else
+    fail "entrypoint: writable directories were refused (exit $EP_STATUS): $EP_OUT"
+  fi
+  for d in uploads data logs; do
+    entrypoint_run "locked-$d" "$d"
+    if [ "$EP_STATUS" -eq 1 ] && printf '%s\n' "$EP_OUT" | grep -qF "FATAL: $EP_TREE/$d is not writable by uid"; then
+      pass "entrypoint: an unwritable /app/$d is refused with exit 1 and a FATAL line"
+    else
+      fail "entrypoint: an unwritable /app/$d was not refused (exit $EP_STATUS): $EP_OUT"
+    fi
+  done
+  if printf '%s\n' "$EP_OUT" | grep -qF 'api_logs'; then
+    pass "entrypoint: the refusal for /app/logs names the api_logs volume"
+  else
+    fail "entrypoint: the refusal for /app/logs does not name the api_logs volume: $EP_OUT"
+  fi
+fi
+
 echo ""
 echo "api-container-non-root.test.sh: $pass_count passed, $fail_count failed"
 [ "$fail_count" -eq 0 ]

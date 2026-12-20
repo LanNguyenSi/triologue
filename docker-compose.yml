@@ -55,9 +55,10 @@ services:
     # writes (INCR/SET answer OOM) instead of evicting to stay under it, so a
     # mention counter (mention:budget:<user>:<day>) is never silently reset and a
     # presence entry (online_users, agent_presence:<id>) is never dropped early.
-    # allkeys-lru/volatile-* would evict those keys; the removed message cache is
-    # what keeps normal use far below 256mb. RDB snapshots and the unprivileged
-    # redis user are unchanged (only these two options are passed to redis-server).
+    # allkeys-* can evict all three, volatile-* the counters and the presence keys
+    # that carry a TTL; the removed message cache is what keeps normal use far
+    # below 256mb. RDB snapshots and the unprivileged redis user are unchanged
+    # (only these two options are passed to redis-server).
     command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data

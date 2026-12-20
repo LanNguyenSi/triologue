@@ -95,7 +95,7 @@ minutes. Look at `make logs-api` in the meantime, or run
 `make status HEALTH_TIMEOUT=60` for a quick verdict.
 
 These two values cover `make status` and every target that ends in it
-(`make up`, `make update`, `make restart`, `make deploy`). A relay deploy
+(`make up`, `make update`, `make restart`, `make restart-api`, `make deploy`). A relay deploy
 (`.relay.yml`) does not read the Docker health state or `HEALTH_TIMEOUT`.
 Its order after `compose up` is: the `post_update` steps first (the schema
 drift report, which waits up to about 90 s for pending migrations, see
@@ -236,8 +236,11 @@ make update
 ```
 
 The chown must be recursive and complete: the entrypoint also refuses to start
-when any file under `/app/uploads` or `/app/data` is not owned by the running
-uid (a root-owned file left by a non-recursive chown, say).
+when any file under `/app/uploads`, `/app/data` or `/app/logs` is not owned by
+the running uid (a root-owned file left by a non-recursive chown, say). A fresh
+`triologue_api_logs` volume needs nothing; only if the `FATAL` line names
+`/app/logs`, fix that volume the same way:
+`docker run --rm -v triologue_api_logs:/data alpine chown -R 1000:1000 /data`.
 
 Production deploys through the relay (`.relay.yml`), which takes only a
 database dump itself, so the uploads and `api_data` archives come from the
@@ -809,7 +812,7 @@ written to a Redis key. Every key the api uses, and how long it lives:
 
 | Key | Shape | Lifetime |
 | --- | --- | --- |
-| `online_users` | set, one member per signed-in user id | no expiry; a member is added on the user's first socket connect (`SADD`) and removed on their last socket disconnect (`SREM`) |
+| `online_users` | set, one member per signed-in user id | no expiry; a member is added on the user's first socket connect (`SADD`) and removed on their last socket disconnect (`SREM`); an api that is killed (a hung api after `make restart-api`) never removes its members, so those users show online until they connect and disconnect again |
 | `agent_presence:<agentUserId>` | JSON string, the last status the agent reported | a TTL, default 120 seconds, accepted between 30 and 300; refreshed by each presence write, and gone when the agent stops writing it |
 | `mention:budget:<user id>:<UTC day>` | counter (string) of mentions the user spent today | set to expire at the next UTC midnight (`EXPIREAT`), so the budget resets daily |
 
@@ -824,8 +827,9 @@ Nothing may be evicted. The three keys above are live state, not a cache that
 can be dropped: evicting a `mention:budget:` counter silently resets that
 user's daily mention limit, and evicting an `online_users` member or an
 `agent_presence:` key shows a user or agent as offline while they are still
-connected. Any other policy (`allkeys-lru`, `volatile-*`) would evict exactly
-these keys under memory pressure, so the server pins `noeviction`.
+connected. `allkeys-*` policies can evict all three keys; `volatile-*` policies
+can evict the mention counters and `agent_presence:` keys, which carry a TTL.
+So the server pins `noeviction`.
 
 At the 256 MB bound Redis refuses new writes rather than evicting, and this is
 survivable by design:
@@ -834,8 +838,10 @@ survivable by design:
   a warning (`Mention limiter unavailable for user <id>, allowing the mention`).
   This fail-open is documented, because the budget limits cost and is not a
   security boundary;
-- a failed presence write leaves that user's or agent's entry stale until the
-  next write or disconnect (`SREM` and `PING` still succeed at the bound);
+- a user who connects at the bound is not added to `online_users` and shows
+  offline while connected; an agent's presence write answers 503 and its old
+  status lapses with its TTL, 300 seconds at most (`SREM` and `PING` still
+  succeed at the bound);
 - `GET /api/health` stays **healthy**: its Redis probe is a `PING`, which still
   answers when Redis is full but up. (Redis being down entirely answers 200
   `degraded`; Redis being full answers healthy.)
@@ -851,7 +857,8 @@ docker exec triologue-redis redis-cli INFO stats                    # evicted_ke
 ```
 
 A growing `used_memory` that tracks `maxmemory` with `evicted_keys` still 0
-means the bound is being hit. These keys are small and expire on their own, so
+means the bound is being hit. `agent_presence:` and `mention:budget:` keys
+expire on their own and `online_users` grows only with the number of users, so
 hitting the bound points at a bug or an unexpectedly huge presence write, not at
 ordinary load; if it recurs, investigate before raising `maxmemory`.
 
@@ -906,8 +913,9 @@ OOM kill) is restarted by the policy on its own.
 
 Before restarting the api, check whether Postgres is the real problem. While
 Postgres is down or refusing queries the api healthcheck gets a 503 and the api
-shows unhealthy, but restarting the api does not help: fix Postgres first
-(`make status` shows the postgres container's health). The api is also `degraded`
+shows unhealthy, but restarting the api does not help: fix Postgres first.
+`docker compose ps -a postgres` shows it: a missing or exited row means
+Postgres is down (`make status` lists no Postgres row then). The api is also `degraded`
 (not unhealthy) when only Redis is down; that alone does not warrant a restart.
 
 To restart only the api, leaving Postgres and Redis running, use:

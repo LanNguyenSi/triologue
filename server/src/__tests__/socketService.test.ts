@@ -1600,13 +1600,16 @@ describe('socketHandler — redis command rejection is handled at every call sit
     socket.username = 'testuser';
     socket.userType = 'HUMAN';
     await getConnectionHandler()(socket);
-    (mockRedis.setEx as jest.Mock).mockClear();
+    // The connect itself wrote presence; only what the send adds counts.
+    Object.values(mockRedis).forEach((fn) => (fn as jest.Mock).mockClear());
 
     await socket._trigger('message:send', { content: 'hello', roomId: 'room-1' });
 
     expect(prisma.message.create as jest.Mock).toHaveBeenCalledTimes(1);
     expect(toEmit).toHaveBeenCalledWith('message:new', expect.anything());
-    expect(mockRedis.setEx).not.toHaveBeenCalled();
+    // No Redis command of any kind: the check covers sAdd and sRem too, which
+    // a re-introduced message copy could use.
+    Object.values(mockRedis).forEach((fn) => expect(fn).not.toHaveBeenCalled());
   });
 
   it('disconnect: an sRem rejection does not abort the rest of disconnect cleanup', async () => {

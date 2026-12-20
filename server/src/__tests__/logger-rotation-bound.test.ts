@@ -59,6 +59,21 @@ describe('logger file transports', () => {
     expect(fs.readFileSync(path.join(dir, 'logs', 'error.log'), 'utf8')).not.toContain('i-mark-abc');
   });
 
+  it.each(['error', 'combined'])('a restart on a %s file just under the size limit keeps appending to it', async (name) => {
+    const logs = path.join(dir, 'logs');
+    fs.mkdirSync(logs);
+    fs.writeFileSync(path.join(logs, `${name}.log`), 'old-0\n'.padEnd(MAXSIZE - 5000, 'x'));
+
+    const logger = loadLogger();
+    logger.error('newest-line');
+    await waitContains(path.join(logs, `${name}.log`), 'newest-line');
+    logger.close();
+
+    // Below the limit nothing rotates: the history is one file and the new line joins it.
+    expect(fs.readdirSync(logs).filter((f) => f.startsWith(name))).toEqual([`${name}.log`]);
+    expect(fs.readFileSync(path.join(logs, `${name}.log`), 'utf8').slice(0, 5)).toBe('old-0');
+  });
+
   it.each(['error', 'combined'])('a restart on five full %s files keeps five, newest line in the base file', async (name) => {
     const logs = path.join(dir, 'logs');
     const names = [`${name}.log`, 1, 2, 3, 4].map((n) => (typeof n === 'number' ? `${name}${n}.log` : n));

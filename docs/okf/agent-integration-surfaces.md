@@ -232,8 +232,8 @@ gets none.
 
 ## Delivery flow — mention extraction and fan-out
 
-Socket.io `message:send` handler (socketService.ts:205-434#"async (data: MessageData)"): validates room
-participation (254-269) and linked-project write-block (270-282), refuses a
+Socket.io `message:send` handler (socketService.ts:205-431#"async (data: MessageData)"): validates room
+participation (254-268) and linked-project write-block (270-282), refuses a
 `threadId` that is not a non-empty string without NUL or lone surrogate naming a thread of the room (284-308,
 before the mention quota is consumed and before any write; the error event reads
 `threadId must name a thread in this room`), runs the mention quota (see below,
@@ -244,7 +244,7 @@ the insert), bumps `Room.lastActivity`/`messageCount` (392-399), emits
 (404-410), calls `createMentionInboxItems` (412-420), and then **stops**. A
 chat message is never written to Redis. Then:
 `// AI webhook dispatch disabled — Agent Gateway handles all routing.`
-(socketService.ts:429#"AI webhook dispatch disabled"). The server never pushes to `AgentToken.webhookUrl`;
+(socketService.ts:426#"AI webhook dispatch disabled"). The server never pushes to `AgentToken.webhookUrl`;
 `webhookUrl`, `webhookSecret`, and `delivery` (schema.prisma:258, 267, 272)
 are vestigial for this path — they are still stored and exported via
 `gateway-config` (agents.ts:506-521#"webhookUrl: a.webhookUrl") for the gateway to interpret. Actual
