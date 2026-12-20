@@ -32,6 +32,9 @@ export UPLOADS_DIR="$UPLOADS_FIXTURE"
 export FAKE_API_SRC="$API_DATA_FIXTURE"
 export FAKE_DOCKER_LOG="$WORKDIR/docker.log"
 export FAKE_API_MODE=ok
+export FAKE_HANG_DONE="$WORKDIR/hang.done"
+export FAKE_CAT_STARTED="$WORKDIR/cat.started"
+export FAKE_CAT_RELEASE="$WORKDIR/cat.release"
 
 fail_count=0
 pass_count=0
@@ -73,6 +76,38 @@ write_fake_docker() {
 #!/usr/bin/env bash
 mode="$mode"
 echo "\$*" >> "\$FAKE_DOCKER_LOG"
+# \`docker exec -i <container> node - make\` is the key fingerprint call. It
+# runs the real derivation script (the stub's stdin) with local node and the
+# test keys as the environment of the api container, so the rule under test
+# is not reimplemented here. FAKE_KEYS_MODE: ok, down (container not running),
+# nodefail (node exits non-zero), garbage (exits 0 with an unexpected answer),
+# extra (the right two lines and a third one), swapped (the two lines in the
+# other order), dupenc and dupint (the line of one key twice),
+# badform1 and badform2 (the right variable, a fingerprint of the wrong form),
+# blockfile (the scratch path next to the dump is a dangling symlink, so the
+# write to it fails, which stands for a full disk), hang (the call does not
+# answer: it ends after 4 s on its own, which it records in FAKE_HANG_DONE, so
+# only a time limit that stops it earlier leaves that file absent), stuck (the
+# same for 12 s, and it ignores TERM, so only the KILL after the limit ends it).
+if [ "\$1" = exec ] && [ "\$2" = -i ] && [ "\$4" = node ]; then
+  case "\${FAKE_KEYS_MODE:-ok}" in
+    ok) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" exec node "\$@" ;;
+    down) echo "Error response from daemon: container \$3 is not running" >&2; exit 1 ;;
+    hang) trap 'trap - TERM; kill -TERM \$\$' TERM; sleep 4 >/dev/null 2>&1 & wait "\$!"; : > "\$FAKE_HANG_DONE"; exit 1 ;;
+    stuck) trap '' TERM; sleep 12 >/dev/null 2>&1 & wait "\$!"; : > "\$FAKE_HANG_DONE"; exit 1 ;;
+    nodefail) cat > /dev/null; echo "key-fingerprint: failed" >&2; exit 1 ;;
+    garbage) cat > /dev/null; echo "hello"; exit 0 ;;
+    extra) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@"; echo "-- one more comment line"; exit 0 ;;
+    swapped) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@" | awk '{a[NR]=\$0} END{for(i=NR;i>0;i--)print a[i]}'; exit 0 ;;
+    dupenc) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@" | sed -n '1p;1p'; exit 0 ;;
+    dupint) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@" | sed -n '2p;2p'; exit 0 ;;
+    badform1) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@" | sed '1s/ scrypt=.*/ scrypt=zz/'; exit 0 ;;
+    badform2) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@" | sed '2s/ scrypt=.*/ scrypt=zz/'; exit 0 ;;
+    blockfile)
+      for t in "\$BACKUP_DIR"/.*.sql.tmp; do [ -f "\$t" ] && ln -s /nonexistent-dir-of-the-test/fp "\${t%.sql.tmp}.fp.sql.tmp"; done
+      shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" exec node "\$@" ;;
+  esac
+fi
 # \`docker exec <container> tar ...\` is the api_data archive; everything else
 # is the pg_dump call.
 if [ "\$1" = exec ] && [ "\$3" = tar ]; then
@@ -109,6 +144,42 @@ esac
 EOF
   chmod +x "$FAKE_BIN/docker"
 }
+
+# Fake cat and mv for the key fingerprint path only: with FAKE_CAT_CUT=1 a cat
+# of the hidden dump temp file silently delivers a cut copy (exit 0), and with
+# FAKE_MV_FAIL=1 an mv of the extended copy (.fp.sql.tmp) fails. Every other
+# call goes to the real tool.
+cat > "$FAKE_BIN/cat" <<'STUB'
+#!/bin/sh
+real=/bin/cat
+[ -x "$real" ] || real=/usr/bin/cat
+if [ "${FAKE_CAT_CUT:-0}" = 1 ] && [ "$#" = 1 ]; then
+  case "$1" in */.*.sql.tmp) exec head -c 600 "$1" ;; esac
+fi
+# FAKE_CAT_HANG=1: the copy of the dump into the extended file starts, says so
+# in FAKE_CAT_STARTED and stays open until FAKE_CAT_RELEASE exists, so a signal
+# can arrive while the extended copy is being written.
+if [ "${FAKE_CAT_HANG:-0}" = 1 ] && [ "$#" = 1 ]; then
+  case "$1" in
+    */.*.sql.tmp)
+      "$real" "$1"
+      : > "$FAKE_CAT_STARTED"
+      while [ ! -e "$FAKE_CAT_RELEASE" ]; do sleep 0.1; done
+      exit 0 ;;
+  esac
+fi
+exec "$real" "$@"
+STUB
+cat > "$FAKE_BIN/mv" <<'STUB'
+#!/bin/sh
+real=/bin/mv
+[ -x "$real" ] || real=/usr/bin/mv
+if [ "${FAKE_MV_FAIL:-0}" = 1 ]; then
+  case "$1" in *.fp.sql.tmp) echo "mv: stub failure" >&2; exit 1 ;; esac
+fi
+exec "$real" "$@"
+STUB
+chmod +x "$FAKE_BIN/cat" "$FAKE_BIN/mv"
 
 run_backup() {
   local backup_dir="$1"
@@ -439,8 +510,9 @@ seed_sets() {
   : > "$FAKE_DOCKER_LOG"
   rc=0
   API_CONTAINER=my-api API_DATA_PATH=/srv/data run_backup "$d" >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q '^exec my-api tar -C /srv/data ' "$FAKE_DOCKER_LOG"; then
-    pass "(p) API_CONTAINER and API_DATA_PATH are honoured"
+  if [ "$rc" -eq 0 ] && grep -q '^exec my-api tar -C /srv/data ' "$FAKE_DOCKER_LOG" \
+    && grep -q '^exec -i my-api node - make$' "$FAKE_DOCKER_LOG"; then
+    pass "(p) API_CONTAINER and API_DATA_PATH are honoured, also for the key fingerprint call"
   else
     fail "(p) api container selection: rc=$rc log=$(cat "$FAKE_DOCKER_LOG")"
   fi
@@ -1180,6 +1252,359 @@ FFEOF
     pass "(jj) missing helper -> non-zero with 'backup: helper ... missing', no dump attempt, nothing written"
   else
     fail "(jj) missing helper:$detail out=$(cat "$run_log")"
+  fi
+}
+
+# --- key fingerprint at the end of the dump (scripts/dump-key-fingerprint.sh,
+# scripts/key-fingerprint.js). The fake docker runs the real derivation script
+# with local node and the test keys below as the api container's environment.
+# Made-up values, recognisable on purpose: the scan below looks for them in
+# every output and file of the run.
+KEY_A='unit-test-ENCRYPTION-key-0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d'
+KEY_B='unit-test-INTEGRATION-key-9f8e7d6c5b4a39281706f5e4d3c2b1a0'
+FP_RE_ENC='^-- triologue-key-fingerprint v1 ENCRYPTION_KEY (not-set|salt=[0-9a-f]{32} scrypt=[0-9a-f]{64})$'
+FP_RE_INT='^-- triologue-key-fingerprint v1 INTEGRATION_ENCRYPTION_KEY (not-set|salt=[0-9a-f]{32} scrypt=[0-9a-f]{64})$'
+# The anchored completion check, the same helper the script under test uses.
+# shellcheck source=dump-complete.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/dump-complete.sh"
+sha256_hex() { printf '%s' "$1" | node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(0)).digest("hex"))'; }
+# Lines after the last completion line that look like fingerprint records.
+fp_lines_of() { grep -- '^-- triologue-key-fingerprint ' "$1" || true; }
+# A run with keys in the fake api container: $1 dir, rest = VAR=value pairs.
+run_backup_keys() {
+  local dir="$1"
+  shift
+  env "$@" PATH="${RUN_PATH:-$FAKE_BIN:$PATH}" BACKUP_DIR="$dir" PG_CONTAINER=x PG_USER=x PG_DB=x "$BACKUP_SCRIPT"
+}
+# A directory with the tools of the scripts under test, found through the real
+# PATH, and without `timeout`: a host without it. A run with PATH="$FAKE_BIN:$NO_TIMEOUT_BIN"
+# does not find it; the stubs in $FAKE_BIN come first.
+NO_TIMEOUT_BIN="$WORKDIR/bin-no-timeout"
+mkdir -p "$NO_TIMEOUT_BIN"
+for tool in sh bash env date mkdir chmod find rm wc tr sed grep head tail tar gzip cut sort stat awk ls dirname basename mktemp sleep touch cmp cat mv cp ln node perl id uname readlink tee xargs seq kill; do
+  tool_path="$(command -v "$tool" 2>/dev/null || true)"
+  case "$tool_path" in /*) ln -s "$tool_path" "$NO_TIMEOUT_BIN/$tool" ;; esac
+done
+
+# --- (kk) the published dump ends with one record per key, or "not-set", whole
+# dump still complete, original content untouched in front, 0600; no key value
+# in any output or file of the run (also not SHA-256 of a key, which the
+# server uses as a cipher key), and nothing key-like on any recorded docker
+# call. Rows: ENCRYPTION_KEY, INTEGRATION_ENCRYPTION_KEY as given to the api
+# container -> expected record form per key. An empty key counts as not set. ---
+{
+  ok=1
+  detail=""
+  write_valid_fixture
+  write_fake_docker valid
+  i=0
+  while IFS='|' read -r enc int want_enc want_int; do
+    i=$((i + 1))
+    d="$WORKDIR/case_kk$i"
+    mkdir -p "$d"
+    : > "$FAKE_DOCKER_LOG"
+    run_log="$LOGS/run_log_kk$i"
+    rc=0
+    run_backup_keys "$d" FAKE_ENCRYPTION_KEY="$enc" FAKE_INTEGRATION_KEY="$int" >"$run_log" 2>&1 || rc=$?
+    sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+    if ! { [ "$rc" -eq 0 ] && [ -n "$sql" ]; }; then ok=0; detail="$detail row$i:rc=$rc sql=$sql"; continue; fi
+    dump_is_complete "$sql" || { ok=0; detail="$detail row$i:not-complete"; }
+    [ "$(perms_of "$sql")" = 600 ] || { ok=0; detail="$detail row$i:perms"; }
+    # The original dump is the prefix of the published one.
+    orig_size=$(wc -c < "$WORKDIR/valid_dump.sql" | tr -d ' ')
+    head -c "$orig_size" "$sql" | cmp -s - "$WORKDIR/valid_dump.sql" || { ok=0; detail="$detail row$i:prefix"; }
+    [ "$(fp_lines_of "$sql" | wc -l | tr -d ' ')" = 2 ] || { ok=0; detail="$detail row$i:count"; }
+    fp_l1="$(fp_lines_of "$sql" | sed -n 1p)"
+    fp_l2="$(fp_lines_of "$sql" | sed -n 2p)"
+    grep -Eq "$FP_RE_ENC" <<< "$fp_l1" || { ok=0; detail="$detail row$i:enc-form"; }
+    grep -Eq "$FP_RE_INT" <<< "$fp_l2" || { ok=0; detail="$detail row$i:int-form"; }
+    grep -q "$want_enc" <<< "$fp_l1" || { ok=0; detail="$detail row$i:enc-want-$want_enc"; }
+    grep -q "$want_int" <<< "$fp_l2" || { ok=0; detail="$detail row$i:int-want-$want_int"; }
+    grep -q 'key fingerprints recorded' "$run_log" || { ok=0; detail="$detail row$i:no-note"; }
+    # The size the run reports is the size of the dump it published.
+    grep -qF "backup: wrote $sql ($(wc -c < "$sql" | tr -d ' ') bytes)" "$run_log" || { ok=0; detail="$detail row$i:size-in-message"; }
+    # AC3: the key values, and the SHA-256 of each key, are in no file and no
+    # recorded call of the whole run (published files, temp files, logs).
+    if grep -rlaF -e "$KEY_A" -e "$KEY_B" -e "$(sha256_hex "$KEY_A")" -e "$(sha256_hex "$KEY_B")" "$WORKDIR" >/dev/null 2>&1; then
+      ok=0
+      detail="$detail row$i:key-material-in-files($(grep -rlaF -e "$KEY_A" -e "$KEY_B" -e "$(sha256_hex "$KEY_A")" -e "$(sha256_hex "$KEY_B")" "$WORKDIR" | tr '\n' ' '))"
+    fi
+  done <<ROWS
+$KEY_A|$KEY_B|scrypt=|scrypt=
+$KEY_A||scrypt=|not-set
+|$KEY_B|not-set|scrypt=
+||not-set|not-set
+ROWS
+  if [ "$ok" -eq 1 ]; then
+    pass "(kk) dump ends with a record per key (fingerprint or not-set), stays complete, prefix intact, 0600, no key or SHA-256 of a key anywhere"
+  else
+    fail "(kk) key fingerprint records:$detail"
+  fi
+}
+
+# --- (kk2) fresh salt per dump, equal keys give unequal fingerprints (label per
+# key), and no fingerprint equals SHA-256 of a key (the server's cipher key of
+# the stored OAuth tokens) ---
+{
+  ok=1
+  detail=""
+  write_valid_fixture
+  write_fake_docker valid
+  for n in 1 2; do
+    d="$WORKDIR/case_kk2_$n"
+    mkdir -p "$d"
+    run_backup_keys "$d" FAKE_ENCRYPTION_KEY="$KEY_A" FAKE_INTEGRATION_KEY="$KEY_A" >/dev/null 2>&1 || { ok=0; detail="$detail run$n-failed"; }
+    sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+    fp_lines_of "$sql" > "$WORKDIR/kk2_$n.txt"
+  done
+  salt1=$(sed -n 1p "$WORKDIR/kk2_1.txt" | sed 's/.* salt=\([0-9a-f]*\) .*/\1/')
+  salt2=$(sed -n 1p "$WORKDIR/kk2_2.txt" | sed 's/.* salt=\([0-9a-f]*\) .*/\1/')
+  if ! { [ -n "$salt1" ] && [ "$salt1" != "$salt2" ]; }; then ok=0; detail="$detail salt-not-fresh"; fi
+  v_enc=$(sed -n 1p "$WORKDIR/kk2_1.txt" | sed 's/.* scrypt=//')
+  v_int=$(sed -n 2p "$WORKDIR/kk2_1.txt" | sed 's/.* scrypt=//')
+  if ! { [ -n "$v_enc" ] && [ "$v_enc" != "$v_int" ]; }; then ok=0; detail="$detail equal-keys-equal-values"; fi
+  [ "$v_enc" != "$(sed -n 1p "$WORKDIR/kk2_2.txt" | sed 's/.* scrypt=//')" ] || { ok=0; detail="$detail equal-across-dumps"; }
+  if ! { [ "$v_enc" != "$(sha256_hex "$KEY_A")" ] && [ "$v_int" != "$(sha256_hex "$KEY_A")" ]; }; then ok=0; detail="$detail equals-sha256"; fi
+  if [ "$ok" -eq 1 ]; then
+    pass "(kk2) fresh salt per dump, equal keys give different values per label, no value is SHA-256 of a key"
+  else
+    fail "(kk2) fingerprint properties:$detail"
+  fi
+}
+
+# --- (kk3) a time limit that is not a plain positive number (0 would switch the
+# limit off) is ignored and the default 30 s applies: the fingerprints are
+# recorded whatever KEY_FINGERPRINT_TIMEOUT holds ---
+{
+  ok=1
+  detail=""
+  write_valid_fixture
+  write_fake_docker valid
+  i=0
+  for limit in abc 0 1x 007 -5 ''; do
+    i=$((i + 1))
+    d="$WORKDIR/case_kk3_$i"
+    mkdir -p "$d"
+    rc=0
+    run_backup_keys "$d" KEY_FINGERPRINT_TIMEOUT="$limit" FAKE_ENCRYPTION_KEY="$KEY_A" FAKE_INTEGRATION_KEY="$KEY_B" >"$LOGS/run_log_kk3_$i" 2>&1 || rc=$?
+    sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+    if ! { [ "$rc" -eq 0 ] && [ -n "$sql" ] && [ "$(fp_lines_of "$sql" | wc -l | tr -d ' ')" = 2 ]; }; then ok=0; detail="$detail limit='$limit':rc=$rc"; fi
+  done
+  if [ "$ok" -eq 1 ]; then
+    pass "(kk3) an invalid KEY_FINGERPRINT_TIMEOUT falls back to the default and the fingerprints are recorded"
+  else
+    fail "(kk3) invalid time limit:$detail"
+  fi
+}
+
+# --- (ll) a fingerprint that cannot be computed never blocks the dump: it is
+# published byte for byte as pg_dump gave it, the run still exits 0 (the
+# archives are fine), the output says that nothing was recorded and why, and no
+# temp file is left; no key in the output either. Rows: fake api mode ->
+# expected reason text. ---
+{
+  ok=1
+  detail=""
+  write_valid_fixture
+  write_fake_docker valid
+  i=0
+  while IFS='|' read -r mode reason; do
+    i=$((i + 1))
+    d="$WORKDIR/case_ll$i"
+    mkdir -p "$d"
+    run_log="$LOGS/run_log_ll$i"
+    rc=0
+    extra=FAKE_UNUSED=1
+    kmode=$mode
+    case "$mode" in
+      cutcopy) extra=FAKE_CAT_CUT=1; kmode=ok ;;
+      mvfail) extra=FAKE_MV_FAIL=1; kmode=ok ;;
+      hang | stuck) extra=KEY_FINGERPRINT_TIMEOUT=1 ;;
+      notimeout) RUN_PATH="$FAKE_BIN:$NO_TIMEOUT_BIN"; kmode=ok ;;
+    esac
+    rm -f "$FAKE_HANG_DONE"
+    : > "$FAKE_DOCKER_LOG"
+    run_backup_keys "$d" "$extra" FAKE_KEYS_MODE="$kmode" FAKE_ENCRYPTION_KEY="$KEY_A" FAKE_INTEGRATION_KEY="$KEY_B" >"$run_log" 2>&1 || rc=$?
+    unset RUN_PATH
+    sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+    if ! { [ "$rc" -eq 0 ] && [ -n "$sql" ]; }; then ok=0; detail="$detail $mode:rc=$rc out=$(cat "$run_log")"; continue; fi
+    cmp -s "$sql" "$WORKDIR/valid_dump.sql" || { ok=0; detail="$detail $mode:dump-changed"; }
+    # The call that does not answer is stopped by the time limit, not waited for.
+    [ ! -e "$FAKE_HANG_DONE" ] || { ok=0; detail="$detail $mode:not-stopped"; }
+    # Without a timeout command no docker call for the fingerprint is made at all.
+    if [ "$mode" = notimeout ]; then ! grep -q ' node ' "$FAKE_DOCKER_LOG" || { ok=0; detail="$detail $mode:docker-called"; }; fi
+    grep -q 'no key fingerprint recorded in the dump' "$run_log" || { ok=0; detail="$detail $mode:no-warning"; }
+    grep -q "$reason" "$run_log" || { ok=0; detail="$detail $mode:no-reason($reason)"; }
+    [ "$(count_files "$d" '.*.tmp')" = 0 ] || { ok=0; detail="$detail $mode:tmp=$(count_files "$d" '.*.tmp')"; }
+    ! grep -qaF -e "$KEY_A" -e "$KEY_B" "$run_log" || { ok=0; detail="$detail $mode:key-in-output"; }
+  done <<'ROWS'
+down|docker exec into triologue-api failed with exit 1
+nodefail|docker exec into triologue-api failed with exit 1
+garbage|gave an unexpected answer
+extra|gave an unexpected answer
+swapped|gave an unexpected answer
+dupenc|gave an unexpected answer
+dupint|gave an unexpected answer
+badform1|gave an unexpected answer
+badform2|gave an unexpected answer
+blockfile|cannot write the extended copy
+cutcopy|the extended copy failed the completion check
+mvfail|cannot replace the dump with the extended copy
+hang|docker exec into triologue-api was killed or did not answer within 1 s, exit
+stuck|docker exec into triologue-api was killed or did not answer within 1 s, exit 137
+notimeout|there is no timeout command on this host
+ROWS
+  if [ "$ok" -eq 1 ]; then
+    pass "(ll) api down, hanging or node failing, odd answer, failed write, silently cut copy, failed rename or no timeout command: dump published unchanged, exit 0, warning with the reason, no key in the output"
+  else
+    fail "(ll) fingerprint failure paths:$detail"
+  fi
+}
+
+# --- (mm) with the api container stopped altogether the run keeps its present
+# result: the valid dump is kept and published, the api_data archive fails and
+# the run exits 1, and the missing fingerprint is reported on top ---
+{
+  d="$WORKDIR/case_mm"
+  mkdir -p "$d"
+  write_valid_fixture
+  write_fake_docker valid
+  run_log="$LOGS/run_log_mm"
+  rc=0
+  FAKE_API_MODE=fail run_backup_keys "$d" FAKE_KEYS_MODE=down >"$run_log" 2>&1 || rc=$?
+  sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+  if [ "$rc" -eq 1 ] && [ -n "$sql" ] && cmp -s "$sql" "$WORKDIR/valid_dump.sql" \
+    && grep -q 'no key fingerprint recorded in the dump' "$run_log" \
+    && grep -q 'api_data archive from triologue-api:/app/data failed' "$run_log" \
+    && grep -q 'FAILED, rotation skipped' "$run_log"; then
+    pass "(mm) stopped api: dump kept, api_data archive fails as before (exit 1), missing fingerprint reported"
+  else
+    fail "(mm) stopped api: rc=$rc sql=$sql out=$(cat "$run_log")"
+  fi
+}
+
+# --- (nn) a dump that fails validation never reaches the derivation: no node
+# call is made for an empty, unmarked or cut dump ---
+{
+  ok=1
+  detail=""
+  write_valid_fixture
+  for mode in empty no_marker; do
+    d="$WORKDIR/case_nn_$mode"
+    mkdir -p "$d"
+    write_fake_docker "$mode"
+    : > "$FAKE_DOCKER_LOG"
+    rc=0
+    run_backup_keys "$d" FAKE_ENCRYPTION_KEY="$KEY_A" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || { ok=0; detail="$detail $mode:rc=0"; }
+    ! grep -q ' node ' "$FAKE_DOCKER_LOG" || { ok=0; detail="$detail $mode:node-called"; }
+  done
+  if [ "$ok" -eq 1 ]; then
+    pass "(nn) an empty or unmarked dump is refused before any key fingerprint call"
+  else
+    fail "(nn) refused dumps and the fingerprint call:$detail"
+  fi
+}
+
+# --- (oo) missing fingerprint helper: the script next to dump-complete.sh only
+# fails with its own fatal message before any work, like (jj) ---
+{
+  d="$WORKDIR/case_oo"
+  mkdir -p "$d"
+  lonely_dir="$WORKDIR/case_oo_lonely"
+  mkdir -p "$lonely_dir"
+  cp "$BACKUP_SCRIPT" "$lonely_dir/backup.sh"
+  cp "$SCRIPT_DIR/dump-complete.sh" "$lonely_dir/dump-complete.sh"
+  : > "$FAKE_DOCKER_LOG"
+  run_log="$LOGS/run_log_oo"
+  run_rc=0
+  PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x \
+    "$lonely_dir/backup.sh" >"$run_log" 2>&1 || run_rc=$?
+  docker_calls=$(grep -c . "$FAKE_DOCKER_LOG" || true)
+  if [ "$run_rc" -ne 0 ] && grep -q '^backup: helper .*dump-key-fingerprint.sh missing, refusing to run' "$run_log" \
+    && [ -z "$(find "$d" -mindepth 1 -print)" ] && [ "$docker_calls" -eq 0 ]; then
+    pass "(oo) missing key fingerprint helper -> non-zero with its own message, no dump attempt, nothing written"
+  else
+    fail "(oo) missing fingerprint helper: rc=$run_rc calls=$docker_calls out=$(cat "$run_log")"
+  fi
+}
+
+# --- (pp) a dump whose last line has no newline: the records start on their own
+# lines (the first thing appended is a blank line), and the result is complete ---
+{
+  d="$WORKDIR/case_pp"
+  mkdir -p "$d"
+  write_valid_fixture
+  # Strip the final newline: the dump now ends with the \unrestrict line.
+  valid_dump_body | sed '$d' | sed '$d' > "$WORKDIR/valid_dump.sql"
+  printf -- '\\unrestrict deadbeef1234567890abcdef1234567890abcdef1234567890abcdef1234' >> "$WORKDIR/valid_dump.sql"
+  write_fake_docker valid
+  run_log="$LOGS/run_log_pp"
+  rc=0
+  run_backup_keys "$d" FAKE_ENCRYPTION_KEY="$KEY_A" FAKE_INTEGRATION_KEY="$KEY_B" >"$run_log" 2>&1 || rc=$?
+  sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+  if [ "$rc" -eq 0 ] && [ -n "$sql" ] && [ "$(tail -c 1 "$WORKDIR/valid_dump.sql" | wc -l | tr -d ' ')" = 0 ] \
+    && dump_is_complete "$sql" && [ "$(fp_lines_of "$sql" | wc -l | tr -d ' ')" = 2 ] \
+    && grep -q '^\\unrestrict deadbeef1234567890abcdef1234567890abcdef1234567890abcdef1234$' "$sql"; then
+    pass "(pp) a dump without a final newline gets its records on their own lines and stays complete"
+  else
+    fail "(pp) dump without final newline: rc=$rc out=$(cat "$run_log") tail=$(tail -c 300 "$sql")"
+  fi
+  write_valid_fixture
+}
+
+# --- (qq) the derivation script missing next to the helpers: reported as a
+# fingerprint that could not be computed, the dump is published as is ---
+{
+  d="$WORKDIR/case_qq"
+  mkdir -p "$d"
+  lonely_dir="$WORKDIR/case_qq_scripts"
+  mkdir -p "$lonely_dir"
+  cp "$BACKUP_SCRIPT" "$SCRIPT_DIR/dump-complete.sh" "$SCRIPT_DIR/dump-key-fingerprint.sh" "$lonely_dir/"
+  write_valid_fixture
+  write_fake_docker valid
+  : > "$FAKE_DOCKER_LOG"
+  run_log="$LOGS/run_log_qq"
+  rc=0
+  PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x "$lonely_dir/backup.sh" >"$run_log" 2>&1 || rc=$?
+  sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
+  if [ "$rc" -eq 0 ] && [ -n "$sql" ] && cmp -s "$sql" "$WORKDIR/valid_dump.sql" \
+    && grep -q 'no key fingerprint recorded in the dump (.*key-fingerprint.js is missing)' "$run_log" \
+    && ! grep -q ' node ' "$FAKE_DOCKER_LOG"; then
+    pass "(qq) derivation script missing: warning, dump published as is, no docker call for it"
+  else
+    fail "(qq) derivation script missing: rc=$rc out=$(cat "$run_log")"
+  fi
+}
+
+# --- (rr) a TERM while the extended copy is being written leaves no temp file
+# and publishes nothing: the scratch file of the copy is part of the cleanup ---
+{
+  d="$WORKDIR/case_rr"
+  mkdir -p "$d"
+  write_valid_fixture
+  write_fake_docker valid
+  rm -f "$FAKE_CAT_STARTED" "$FAKE_CAT_RELEASE"
+  run_log="$LOGS/run_log_rr"
+  env FAKE_CAT_HANG=1 FAKE_ENCRYPTION_KEY="$KEY_A" FAKE_INTEGRATION_KEY="$KEY_B" PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x \
+    "$BACKUP_SCRIPT" >"$run_log" 2>&1 < /dev/null &
+  spid=$!
+  tries=0
+  while [ ! -e "$FAKE_CAT_STARTED" ] && [ "$tries" -lt 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  seen_copy=0
+  [ -e "$FAKE_CAT_STARTED" ] && [ -n "$(find "$d" -maxdepth 1 -name '.*.fp.sql.tmp' -print)" ] && seen_copy=1
+  kill -TERM "$spid" 2>/dev/null || true
+  : > "$FAKE_CAT_RELEASE"
+  rc=0
+  wait "$spid" || rc=$?
+  if [ "$seen_copy" = 1 ] && [ "$rc" -ne 0 ] && [ "$(count_files "$d" '.*.tmp')" = 0 ] && [ -z "$(find "$d" -maxdepth 1 -name '*.sql' -print)" ]; then
+    pass "(rr) a TERM during the extended copy: exit non-zero, no temp file, nothing published"
+  else
+    fail "(rr) TERM during the extended copy: seen_copy=$seen_copy rc=$rc left=$(find "$d" -mindepth 1 -maxdepth 1 | tr '\n' ' ')"
   fi
 }
 

@@ -3,7 +3,7 @@ type: invariant
 title: "Self-deletion data retention: what DELETE /api/auth/me removes, anonymises and keeps"
 description: The exact statement of what account self-deletion does to every table, column and file that can hold the deleted user's id or personal text, with a one-line reason per kept item, including the opt-in that also deletes the user's messages.
 tags: [gdpr, self-delete, retention, prisma, privacy]
-timestamp: 2026-12-20T08:14:54Z
+timestamp: 2026-12-20T08:53:51Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/auth.ts
@@ -261,7 +261,12 @@ only. A later or stale write that names the id again is not prevented.
   a database dump to `backups/pre-deploy/` (`scripts/pre-deploy-backup.sh`);
   those dumps keep a deleted user's data too, up to `KEEP_PRE_DEPLOY` (default
   5) of them, and `backup.sh`'s age pass (`KEEP_DAYS`) also removes them. No
-  purge of existing backups is done.
+  purge of existing backups is done. Both scripts end each dump with two
+  comment lines that hold a salted scrypt fingerprint of `ENCRYPTION_KEY` and
+  `INTEGRATION_ENCRYPTION_KEY` (or `not-set`), computed in the `api` container.
+  They hold no key and no personal data, so they change nothing in the
+  retention picture above; see
+  [secrets-and-encryption-keys.md](secrets-and-encryption-keys.md).
 - **Microsoft Teams.** Messages that an earlier version posted to a Teams
   channel (`[senderName] content`) cannot be recalled by this service. Agent
   messages are no longer posted to Teams.

@@ -1,9 +1,9 @@
 ---
 type: invariant
 title: Secrets and encryption keys, two keys for two kinds of stored credential
-description: ENCRYPTION_KEY encrypts user and project secrets (AES-256-GCM in the versioned v2 form, key derived per owner or project; rows in the old AES-256-CBC form stay readable) and is required at startup; INTEGRATION_ENCRYPTION_KEY encrypts OAuth integration tokens (AES-256-GCM) and is optional until a connector is used. Stored user and project secrets are write-only through the API, and nothing in the server decrypts them.
+description: ENCRYPTION_KEY encrypts user and project secrets (AES-256-GCM in the versioned v2 form, key derived per owner or project; rows in the old AES-256-CBC form stay readable) and is required at startup; INTEGRATION_ENCRYPTION_KEY encrypts OAuth integration tokens (AES-256-GCM) and is optional until a connector is used. Stored user and project secrets are write-only through the API, and nothing in the server decrypts them. Neither key is in a database dump; every dump ends with a salted scrypt fingerprint of each, which the restore compares with the running installation.
 tags: [secrets, encryption, configuration, integrations, security]
-timestamp: 2026-12-20T08:14:54Z
+timestamp: 2026-12-20T08:53:51Z
 sources:
   - server/src/utils/encryption.ts
   - server/src/utils/gcm.ts
@@ -17,6 +17,9 @@ sources:
   - server/.env.example
   - Makefile
   - server/scripts/local-env.js
+  - scripts/key-fingerprint.js
+  - scripts/dump-key-fingerprint.sh
+  - scripts/restore.sh
 ---
 
 # Secrets and encryption keys
@@ -72,10 +75,21 @@ The columns are plain strings in the schema (`server/prisma/schema.prisma:508-51
 - Both example files leave `INTEGRATION_ENCRYPTION_KEY` empty and say to keep it stable (`.env.example:76-80#"INTEGRATION_ENCRYPTION_KEY="`, `server/.env.example:36-40#"INTEGRATION_ENCRYPTION_KEY="`).
 - `startAutoRefresh()` starts once the server listens (`server/src/index.ts:323#"startAutoRefresh()"`) and runs `refreshExpiring` every five minutes (`server/src/services/tokenManager.ts:374-378#"5 * 60 * 1000"`), which refreshes, and so decrypts the refresh token of, every active integration token that expires within ten minutes (`server/src/services/tokenManager.ts:358-360#"status: 'active', expiresAt"`); a row without a refresh token is marked `error` without a decrypt (`server/src/services/tokenManager.ts:261-262#"No refresh token available"`).
 
+## Backups hold fingerprints, not keys
+
+A database dump holds every secret and token only in encrypted form, and neither key is in any backup file: a key in a dump would give every reader of the dump the means to read what the key protects. A restore into an installation with other keys therefore looks successful and leaves the stored secrets or connector tokens unreadable, which nothing in the data reveals. To make that visible, `scripts/backup.sh` and `scripts/pre-deploy-backup.sh` append, after the dump's last completion line, one comment line per key: a scrypt fingerprint, or `not-set` for a key that is unset or empty (the function `dump_append_key_fingerprint` in `scripts/dump-key-fingerprint.sh`).
+
+- **Where it is computed.** In the `api` container, with the container's own `node`, from `scripts/key-fingerprint.js` streamed in on stdin, so the keys are read where the server reads them, no `.env` is parsed, and an api image older than the script works. A key value is never in a command line, a log, a file or the dump; the script prints only fingerprints and verdict words, and a failure prints a fixed message (`scripts/key-fingerprint.js:60#"crypto.scryptSync(key"`).
+- **Form.** `-- triologue-key-fingerprint v1 <VARIABLE> salt=<32 hex> scrypt=<64 hex>`. The salt is random per dump and the variable name is part of the scrypt salt, so equal keys give different values and two dumps of the same keys cannot be compared by eye. The cost is fixed by the format version in the script (`scripts/key-fingerprint.js:42#"N: 32768"`) and never read from a dump. It is scrypt on purpose, not a plain hash: `INTEGRATION_ENCRYPTION_KEY` is hashed with SHA-256 alone to become the AES key of the stored tokens, so a SHA-256 fingerprint would put that cipher key into every backup. No recorded value equals a key the server derives.
+- **When it cannot be computed.** The `api` container is stopped or crash-looping, or `node` fails there: the valid dump is still published without lines and the run says so. The docker call is bounded (`timeout -k 5 30`, so a hanging container holds a script at this call for about 35 seconds at most and counts as a failure; a host without `timeout` skips the fingerprint with a line). `backup.sh` keeps its own result for a stopped container (the `api_data` archive fails, the dump stays); the pre-deploy dump still exits 0, so the deploy that repairs a broken `api` is not blocked.
+- **At restore.** `scripts/restore.sh` reads the lines after the last completion line only (a chat message in the data cannot fake one), accepts only the exact form, and compares them, before the confirmation prompt, with the environment of the running `api` container, or of a one-off container when it does not answer (not running, or not within 30 seconds; the function `key_check` in `scripts/restore.sh`). It prints matches, does not match, recorded but not set now, not set in the dump and not set here, or not checked, per key. The answer of the one-off container compares with `.env`, not with the container that starts after the restore, and the output says so and names `up -d api`. A mismatch is the operator's decision at the prompt and is repeated after a committed restore; a dump without lines is restored as before.
+- **What the operator keeps.** Both keys, in a copy outside the host and apart from the backup sets. `make local-env` generates new values for `JWT_SECRET` and `ENCRYPTION_KEY` when `.env` has none, so on a new host the old keys go into `.env` before the first start (see [deployment.md](../deployment.md) and [environment.md](../environment.md)). `JWT_SECRET` is replaceable: a new value signs everybody out.
+
 ## What breaks it
 
 - **Changing `INTEGRATION_ENCRYPTION_KEY`.** GCM decryption under a different key fails its tag check and throws. `getTokenForUser` does not catch it, so the request that needed the token fails. The auto-refresh catches it and marks the row `error` (`server/src/services/tokenManager.ts:288-290#"markError(token.id"`, `server/src/services/tokenManager.ts:304#"status: 'error'"`). The way back is to reconnect: the OAuth callback overwrites the user's row with tokens encrypted under the new key. Tenant-wide rows cannot be rewritten through the current routes (see [integration-oauth-and-token-scopes.md](integration-oauth-and-token-scopes.md)).
 - **Leaving `INTEGRATION_ENCRYPTION_KEY` unset.** The server starts, and the first `storeToken` (the OAuth callback) or the first decrypt of an existing row throws `INTEGRATION_ENCRYPTION_KEY not configured`.
 - **Changing `ENCRYPTION_KEY`.** Nothing fails at runtime today (see above), but stored user and project secrets can no longer be decrypted by anything: a new-form value fails its tag check, and an old-form value decrypts to garbage or fails on padding, with no tag to tell which.
+- **Restoring a dump with other keys.** The restore succeeds and the data stays unreadable: the same two cases as above, for every secret or token in the dump. The fingerprint lines are what make `make restore` say so before it asks to continue. A dump without them (older, or taken by hand, or taken while the `api` was down) cannot be checked.
 - **Running with the placeholder `ENCRYPTION_KEY`.** The startup check refuses it (and a value shorter than 32 characters) and exits. Before the check existed it passed, and secrets were encrypted under a published key; stored values written back then stay readable only under that placeholder. Set a real key (see [environment.md](../environment.md)).
 - **Reusing `encryption.ts` for integration tokens, or `tokenManager`'s key for secrets.** Both use the cipher step in `gcm.ts`, but the key derivations and formats differ (four parts led by `v2` versus three hex parts), so neither decrypt can read the other's ciphertext.

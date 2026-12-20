@@ -18,9 +18,17 @@
 # this script's own name pattern are kept; nothing else in pre-deploy/ and
 # nothing in backups/ is ever deleted.
 #
+# The dump ends with comment lines that hold a salted fingerprint of
+# ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY (never a key), computed in the
+# api container through the docker socket (scripts/dump-key-fingerprint.sh), so
+# a restore can tell a wrong key. A fingerprint that cannot be computed (the api
+# is stopped or crash-looping, which is often why a deploy is run) is reported
+# as a warning and never blocks the deploy: the dump is published and the
+# script exits 0.
+#
 # Any failure prints a message starting "[backup] FATAL" and exits non-zero.
 # Same container/user/database settings and overrides as backup.sh:
-# PG_CONTAINER, PG_USER, PG_DB.
+# PG_CONTAINER, PG_USER, PG_DB, API_CONTAINER.
 set -eu
 umask 077
 
@@ -38,10 +46,21 @@ fi
 # shellcheck source=dump-complete.sh
 # shellcheck disable=SC1091
 . "$helper"
+# Key fingerprint helper, same reasoning as above.
+fp_helper="$(dirname "$0")/dump-key-fingerprint.sh"
+fp_js="$(dirname "$0")/key-fingerprint.js"
+if [ ! -r "$fp_helper" ]; then
+  echo "[backup] FATAL helper $fp_helper missing; the deploy is aborted before anything changed" >&2
+  exit 1
+fi
+# shellcheck source=dump-key-fingerprint.sh
+# shellcheck disable=SC1091
+. "$fp_helper"
 
 PG_CONTAINER="${PG_CONTAINER:-triologue-postgres}"
 PG_USER="${PG_USER:-triologue_user}"
 PG_DB="${PG_DB:-triologue}"
+API_CONTAINER="${API_CONTAINER:-triologue-api}"
 KEEP_PRE_DEPLOY="${KEEP_PRE_DEPLOY:-5}"
 
 fatal() {
@@ -68,8 +87,9 @@ chmod 700 "$dir" || fatal "cannot restrict $dir"
 ts="$(date -u +%Y%m%d_%H%M%SZ)"
 tmp="$dir/.$ts.$$.sql.tmp"
 out="$dir/$ts.sql"
+fp_tmp="$dir/.$ts.$$.fp.sql.tmp"
 
-cleanup() { rm -f "$tmp"; }
+cleanup() { rm -f "$tmp" "$fp_tmp"; }
 trap cleanup EXIT
 # A direct HUP, INT or TERM to this script (Ctrl-C, a container stop) must run
 # the EXIT trap too; ash does not do that on its own. The shell acts on the
@@ -111,6 +131,12 @@ if [ "$dump_rc" -ne 0 ]; then
   esac
   fatal "dump is incomplete or corrupt ($dump_why), refusing to keep it; the deploy is aborted before anything changed"
 fi
+
+# Key fingerprint on the validated dump; whatever happens there, the valid dump
+# is published and the exit stays 0 (the deploy may be the repair of a broken
+# api, whose container cannot answer).
+dump_append_key_fingerprint "$tmp" "$fp_tmp" "$API_CONTAINER" "$fp_js" "[backup]" || true
+size="$(wc -c < "$tmp" | tr -d ' ')"
 
 mv "$tmp" "$out" || fatal "cannot publish $out"
 echo "[backup] pre-deploy dump written: $out ($size bytes)"
