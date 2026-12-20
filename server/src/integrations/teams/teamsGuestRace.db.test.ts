@@ -24,9 +24,8 @@ const dbTestsEnabled =
   process.env.RUN_DB_TESTS === '1' || process.env.RUN_DB_TESTS === 'true';
 const describeOrSkip = dbTestsEnabled ? describe : describe.skip;
 
-jest.mock('../../utils/logger', () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
-}));
+const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+jest.mock('../../utils/logger', () => ({ logger: mockLogger }));
 
 const prisma = new PrismaClient();
 
@@ -227,6 +226,13 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
     const res = await request(restarted).post('/api/teams/webhook').set('Authorization', `Bearer ${SECRET}`).send(otherCase);
     expect(res.status).toBe(200);
     expect(await prisma.message.count({ where: { roomId } })).toBe(1);
+
+    // A mapping that changes while the server runs takes effect at once: the
+    // activity carries the old tenant and is refused, nothing is served from
+    // an earlier read.
+    expect((await register(restarted, { teamsChannelId: CHANNEL, trilogueRoomId: roomId, teamsTenantId: 'changed-tenant' })).status).toBe(201);
+    expect((await webhook(restarted)).status).toBe(200);
+    expect(await prisma.message.count({ where: { roomId } })).toBe(1);
   }, 60_000);
 
   it('answers the documented contract of the three admin routes', async () => {
@@ -236,6 +242,8 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
     const created = await register(app, full);
     expect(created.status).toBe(201);
     expect(created.body).toEqual({ success: true, mapping: full });
+    const second = { teamsChannelId: `${CHANNEL}-second`, trilogueRoomId: roomId, teamsTenantId: TENANT };
+    expect((await register(app, second)).status).toBe(201);
     for (const missing of ['teamsChannelId', 'trilogueRoomId', 'teamsTenantId']) {
       const res = await register(app, { ...full, [missing]: '  ' });
       expect(res.status).toBe(400);
@@ -243,11 +251,12 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
     expect((await register(app, { ...full, trilogueRoomId: 'no-such-room' })).status).toBe(404);
 
     const listed = await asAdmin(request(app).get('/api/teams/mappings'));
-    expect(listed.body).toEqual({ items: [full] });
+    expect(listed.body).toEqual({ items: [full, second] });
 
     expect((await asAdmin(request(app).delete(`/api/teams/mappings/${CHANNEL}`))).status).toBe(200);
     expect((await asAdmin(request(app).delete(`/api/teams/mappings/${CHANNEL}`))).status).toBe(404);
-    expect((await asAdmin(request(app).get('/api/teams/mappings'))).body).toEqual({ items: [] });
+    // Only the named channel is removed.
+    expect((await asAdmin(request(app).get('/api/teams/mappings'))).body).toEqual({ items: [second] });
   }, 60_000);
 
   it.each([
@@ -299,13 +308,20 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
   it('drops the mappings of a deleted room and then treats the channel as unmapped', async () => {
     await mapChannel();
     const app = startServer();
+    // The mapping is used once before the room goes away.
+    expect((await webhook(app)).status).toBe(200);
+    expect(await prisma.message.count({ where: { roomId } })).toBe(1);
+    mockLogger.warn.mockClear();
+    mockLogger.error.mockClear();
 
     const deleted = await asAdmin(request(app).delete(`/api/rooms/${roomId}`));
 
     expect(deleted.status).toBe(200);
     expect(await prisma.teamsChannelMapping.count({ where: { teamsChannelId: CHANNEL } })).toBe(0);
     expect((await webhook(app)).status).toBe(200);
-    expect(await prisma.user.count({ where: { username: usernameOf(SENDERS[0]) } })).toBe(0);
+    // Treated as unmapped (the existing warning), not routed to the gone room.
+    expect(mockLogger.warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringContaining('No mapping')]);
+    expect(mockLogger.error).not.toHaveBeenCalled();
   }, 60_000);
 
   it.each([
@@ -315,6 +331,7 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
     ['DELETE', 'delete', `/api/teams/mappings/${CHANNEL}`, 'teamsChannelMapping', 'deleteMany'],
   ] as const)('answers 500 without the error text when the database fails on %s', async (_label, method, path, model, op) => {
     const app = startServer();
+    mockLogger.error.mockClear();
     const client = (globalThis as { prisma?: Record<string, Record<string, unknown>> }).prisma!;
     const spy = jest.spyOn(client[model] as Record<string, never>, op as never).mockRejectedValue(new Error('SENTINEL-DB-FAILURE') as never);
 
@@ -324,6 +341,7 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
     expect(res.status).toBe(500);
     expect(res.body).toEqual({ error: expect.any(String) });
     expect(JSON.stringify(res.body)).not.toContain('SENTINEL-DB-FAILURE');
+    expect(mockLogger.error).toHaveBeenCalledTimes(1);
   }, 60_000);
 
   it('answers 404 and not 500 when the room disappears between the check and the write', async () => {
