@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-20T09:51:51Z, re-stamp of `bootstrap-seed-and-default-identities.md` after jest 29 became jest 30 in `server/package.json` and one override left it. Re-read against the file: `db:seed` is still line 16 and runs the same script, and `ts-node` is still a devDependency. No claim changed.
 - 2026-12-20T08:53:51Z, Re-verified secrets-and-encryption-keys and self-delete-data-retention after the key fingerprint in the dumps and the key check at restore.
 - 2026-12-20T08:14:54Z, Re-verified the docs whose sources changed: no message cache in Redis any more, the api logs live in the api_logs volume with tailable rotation, the entrypoint names that volume, and make restart-api exists. Citations into socketService.ts and docker-compose.yml were re-pointed.
 - 2026-12-20T06:57:51Z, re-stamp of the ten docs that name `server/prisma/schema.prisma` or the Teams files as a source, after the Teams channel mappings moved from memory to the new table `teams_channel_mappings`. The Teams section of `integration-oauth-and-token-scopes.md` was rewritten in the same change and reviewed against the code. The other nine docs were searched for claims on models, tables, cascades and Teams: the new model stands at the end of the schema and its back relation on a blank line, so no cited line moved; the table holds no column about a person, so `self-delete-data-retention.md` is unchanged; no claim of these nine docs changed.
