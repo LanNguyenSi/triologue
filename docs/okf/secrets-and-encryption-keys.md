@@ -3,7 +3,7 @@ type: invariant
 title: Secrets and encryption keys, two keys for two kinds of stored credential
 description: ENCRYPTION_KEY encrypts user and project secrets (AES-256-GCM in the versioned v2 form, key derived per owner or project; rows in the old AES-256-CBC form stay readable) and is required at startup; INTEGRATION_ENCRYPTION_KEY encrypts OAuth integration tokens (AES-256-GCM) and is optional until a connector is used. Stored user and project secrets are write-only through the API, and nothing in the server decrypts them. Neither key is in a database dump; every dump ends with a salted scrypt fingerprint of each, which the restore compares with the running installation.
 tags: [secrets, encryption, configuration, integrations, security]
-timestamp: 2026-12-20T08:14:54Z
+timestamp: 2026-12-20T08:53:51Z
 sources:
   - server/src/utils/encryption.ts
   - server/src/utils/gcm.ts
