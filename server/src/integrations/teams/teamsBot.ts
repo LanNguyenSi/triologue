@@ -79,7 +79,12 @@ router.post('/webhook', async (req, res) => {
 });
 
 router.get('/mappings', authenticate, requireAdmin, async (_req, res) => {
-  return res.json({ items: await listChannelMappings() });
+  try {
+    return res.json({ items: await listChannelMappings() });
+  } catch (error) {
+    logger.error('[teams] Error listing channel mappings:', error);
+    return res.status(500).json({ error: 'Failed to list channel mappings' });
+  }
 });
 
 router.post('/mappings', authenticate, requireAdmin, async (req, res) => {
@@ -93,22 +98,27 @@ router.post('/mappings', authenticate, requireAdmin, async (req, res) => {
     });
   }
 
-  const room = await prisma.room.findUnique({
-    where: { id: trilogueRoomId },
-    select: { id: true },
-  });
-  if (!room) {
-    return res.status(404).json({ error: 'Room not found' });
-  }
+  try {
+    const room = await prisma.room.findUnique({
+      where: { id: trilogueRoomId },
+      select: { id: true },
+    });
+    if (!room) {
+      return res.status(404).json({ error: 'Room not found' });
+    }
 
-  // The room can disappear between the check above and the write.
-  if (!(await registerChannelMapping(teamsChannelId, trilogueRoomId, teamsTenantId))) {
-    return res.status(404).json({ error: 'Room not found' });
+    // The room can disappear between the check above and the write.
+    if (!(await registerChannelMapping(teamsChannelId, trilogueRoomId, teamsTenantId))) {
+      return res.status(404).json({ error: 'Room not found' });
+    }
+    return res.status(201).json({
+      success: true,
+      mapping: { teamsChannelId, trilogueRoomId, teamsTenantId },
+    });
+  } catch (error) {
+    logger.error('[teams] Error registering channel mapping:', error);
+    return res.status(500).json({ error: 'Failed to register channel mapping' });
   }
-  return res.status(201).json({
-    success: true,
-    mapping: { teamsChannelId, trilogueRoomId, teamsTenantId },
-  });
 });
 
 router.delete('/mappings/:teamsChannelId', authenticate, requireAdmin, async (req, res) => {
@@ -117,12 +127,17 @@ router.delete('/mappings/:teamsChannelId', authenticate, requireAdmin, async (re
     return res.status(400).json({ error: 'teamsChannelId is required' });
   }
 
-  const removed = await removeChannelMapping(teamsChannelId);
-  if (!removed) {
-    return res.status(404).json({ error: 'Mapping not found' });
-  }
+  try {
+    const removed = await removeChannelMapping(teamsChannelId);
+    if (!removed) {
+      return res.status(404).json({ error: 'Mapping not found' });
+    }
 
-  return res.json({ success: true });
+    return res.json({ success: true });
+  } catch (error) {
+    logger.error('[teams] Error removing channel mapping:', error);
+    return res.status(500).json({ error: 'Failed to remove channel mapping' });
+  }
 });
 
 export const teamsRoutes = router;

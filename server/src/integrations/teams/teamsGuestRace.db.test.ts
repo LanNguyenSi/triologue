@@ -308,6 +308,24 @@ describeOrSkip('Teams webhook: parallel first messages against Postgres', () => 
     expect(await prisma.user.count({ where: { username: usernameOf(SENDERS[0]) } })).toBe(0);
   }, 60_000);
 
+  it.each([
+    ['GET', 'get', '/api/teams/mappings', 'teamsChannelMapping', 'findMany'],
+    ['POST (room lookup)', 'post', '/api/teams/mappings', 'room', 'findUnique'],
+    ['POST (upsert)', 'post', '/api/teams/mappings', 'teamsChannelMapping', 'upsert'],
+    ['DELETE', 'delete', `/api/teams/mappings/${CHANNEL}`, 'teamsChannelMapping', 'deleteMany'],
+  ] as const)('answers 500 without the error text when the database fails on %s', async (_label, method, path, model, op) => {
+    const app = startServer();
+    const client = (globalThis as { prisma?: Record<string, Record<string, unknown>> }).prisma!;
+    const spy = jest.spyOn(client[model] as Record<string, never>, op as never).mockRejectedValue(new Error('SENTINEL-DB-FAILURE') as never);
+
+    const res = await asAdmin(request(app)[method](path)).send({ teamsChannelId: CHANNEL, trilogueRoomId: roomId, teamsTenantId: TENANT });
+    spy.mockRestore();
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ error: expect.any(String) });
+    expect(JSON.stringify(res.body)).not.toContain('SENTINEL-DB-FAILURE');
+  }, 60_000);
+
   it('answers 404 and not 500 when the room disappears between the check and the write', async () => {
     const app = startServer();
     // The room exists for the check and is gone for the write.
