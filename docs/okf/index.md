@@ -24,7 +24,7 @@ deliberately do not duplicate them.
 - [Integration OAuth and token scopes](integration-oauth-and-token-scopes.md),
   the per-user OAuth start and in-memory state nonce, how integration token
   rows are keyed, which consumers read a user's own token, and the
-  inbound Teams mappings.
+  stored inbound Teams mappings.
 
 ## Invariants
 

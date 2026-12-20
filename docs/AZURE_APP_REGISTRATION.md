@@ -64,7 +64,15 @@ You now have:
 3. Click **"Grant admin consent for [Organisation]"**
    - This skips the user-consent dialog for everyone in the org
 
-**Note on Teams:** Teams sync is not connected through this OAuth flow: no connector requests the Teams scopes (`Team.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send`). Teams sync also needs `TEAMS_BOT_SECRET`, the webhook `POST /api/teams/webhook` and admin channel mappings under `/api/teams/mappings`, which are kept in server memory.
+**Note on Teams:** Teams sync is not connected through this OAuth flow: no connector requests the Teams scopes (`Team.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send`). Teams sync also needs `TEAMS_BOT_SECRET`, the webhook `POST /api/teams/webhook` and admin channel mappings under `/api/teams/mappings`, which are stored in Postgres and survive a restart.
+
+To route a Teams channel into a room, an admin calls the mapping routes with the admin bearer token (`Authorization: Bearer <token>`):
+
+- `POST /api/teams/mappings` registers a mapping. The JSON body has three fields, all required: `teamsChannelId` (the channel id Teams sends), `trilogueRoomId` (an existing room) and `teamsTenantId` (the tenant id Teams sends in `channelData.tenant.id`; activities from another tenant are refused). It answers `201` with `{ success, mapping }`, `400` when a field is missing and `404` when the room does not exist. Registering a channel that is already mapped replaces its room and tenant.
+- `GET /api/teams/mappings` lists the registered mappings as `{ items }`, each with `teamsChannelId`, `trilogueRoomId` and `teamsTenantId`.
+- `DELETE /api/teams/mappings/<teamsChannelId>` removes one mapping (`200`, or `404` when there is none).
+
+Deleting a room removes its mappings with it.
 
 ---
 

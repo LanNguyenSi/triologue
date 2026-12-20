@@ -79,7 +79,7 @@ router.post('/webhook', async (req, res) => {
 });
 
 router.get('/mappings', authenticate, requireAdmin, async (_req, res) => {
-  return res.json({ items: listChannelMappings() });
+  return res.json({ items: await listChannelMappings() });
 });
 
 router.post('/mappings', authenticate, requireAdmin, async (req, res) => {
@@ -101,7 +101,10 @@ router.post('/mappings', authenticate, requireAdmin, async (req, res) => {
     return res.status(404).json({ error: 'Room not found' });
   }
 
-  registerChannelMapping(teamsChannelId, trilogueRoomId, teamsTenantId);
+  // The room can disappear between the check above and the write.
+  if (!(await registerChannelMapping(teamsChannelId, trilogueRoomId, teamsTenantId))) {
+    return res.status(404).json({ error: 'Room not found' });
+  }
   return res.status(201).json({
     success: true,
     mapping: { teamsChannelId, trilogueRoomId, teamsTenantId },
@@ -114,7 +117,7 @@ router.delete('/mappings/:teamsChannelId', authenticate, requireAdmin, async (re
     return res.status(400).json({ error: 'teamsChannelId is required' });
   }
 
-  const removed = removeChannelMapping(teamsChannelId);
+  const removed = await removeChannelMapping(teamsChannelId);
   if (!removed) {
     return res.status(404).json({ error: 'Mapping not found' });
   }

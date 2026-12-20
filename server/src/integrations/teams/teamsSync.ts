@@ -57,7 +57,7 @@ export async function handleTeamsMessage(activity: {
   // Invariant: no row is written unless the activity's tenant is the one
   // registered for its channel and its sender id is not empty. This is the one
   // place that enforces it, before the sender is resolved.
-  const mapping = getChannelMapping(activity.channelId);
+  const mapping = await getChannelMapping(activity.channelId);
   if (!mapping) {
     logger.warn(`[teams] No mapping for Teams channel ${activity.channelId}`);
     return;
