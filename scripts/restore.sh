@@ -42,6 +42,19 @@
 #     psql exits 0. If a signal stops the run before the marker is seen, the
 #     outcome is unknown and the script prints a query to check it.
 #
+# Key check (before the prompt, while the api still runs): the dumps of
+# scripts/backup.sh and scripts/pre-deploy-backup.sh end with comment lines that
+# hold a salted fingerprint of ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY
+# (never a key). A restore into an installation with other keys looks fine and
+# leaves every stored secret or connector token unreadable, so the fingerprints
+# are compared with the keys of the running api container (scripts/
+# key-fingerprint.js, streamed into its node; one-off container when the api is
+# not running) and one line per key says: matches, does not match, recorded but
+# not set now, or not checked. A mismatch does not stop the restore by itself:
+# the operator decides at the prompt, and a committed restore repeats it at the
+# end. A dump without fingerprint lines is restored as before, with one line
+# and no docker call. Only lines after the last completion line count.
+#
 # Usage:
 #   scripts/restore.sh                 newest backups/*.sql
 #   scripts/restore.sh <file>          that dump file
@@ -57,6 +70,10 @@
 #   PG_USER      psql user      (default: triologue_user)
 #   PG_DB        database       (default: triologue)
 #   API_SERVICE  compose service to stop during the restore (default: api)
+#   KEY_FINGERPRINT_TIMEOUT
+#                seconds the key check waits for the running api container
+#                (default 30; the call runs under `timeout -k 5`, and without a
+#                timeout command it runs unbounded, after a line that says so)
 #
 # Called by `make restore`; it restores the database only, never the uploads
 # or api_data archives of the same stamp (see docs/deployment.md). It runs
@@ -238,10 +255,147 @@ trap 'interrupted HUP' HUP
 trap 'interrupted INT' INT
 trap 'interrupted TERM' TERM
 
-echo "⚠️  Restoring from $file ..."
+# --- key check -------------------------------------------------------------
+# Result lines go to stdout; the ones that matter after a committed restore are
+# remembered in $key_warnings and repeated at the very end.
+key_js="$REPO_ROOT/scripts/key-fingerprint.js"
+key_warnings=""
+# The report lines are collected and printed in one write together with the two
+# lines around them, so a stdout reader that goes away (make restore | head)
+# cannot end the script between them; the notices that say what the check is
+# waiting for are the only lines printed while it runs (nothing has been
+# touched at that point, so a closed stdout ending the script there is harmless).
+key_report=""
+key_from_oneoff=0
+key_timeout="${KEY_FINGERPRINT_TIMEOUT:-30}"
+case "$key_timeout" in '' | *[!0-9]* | 0*) key_timeout=30 ;; esac
+key_bound=()
+if command -v timeout > /dev/null 2>&1; then key_bound=(timeout -k 5 "$key_timeout"); fi
+key_say() { key_report="$key_report$*"$'\n'; }
+key_loss() { # $1 = variable name
+  case "$1" in
+    ENCRYPTION_KEY) echo "user and project secrets (the Secrets pages and the project Secrets panel)" ;;
+    *) echo "connector tokens (SharePoint and Jira: every connector has to be authorized again)" ;;
+  esac
+}
+# Runs the derivation with the tokens as arguments and leaves the verdict
+# lines in $key_answer. Tries the running api container first (the keys it was
+# started with are the keys the server uses), under a time limit so a docker
+# that does not answer cannot freeze the restore; when that fails, a one-off api
+# container without its dependencies and with node as entrypoint (the normal
+# entrypoint would run the database migration), which stays unbounded because it
+# may have to build the image. Only lines of the exact answer form count, and
+# only from a call that exited 0: a log line of the build can never pass for a
+# verdict, and a run that failed gives no verdict whatever it printed. The
+# script is the docker call's own stdin, so the operator's answer stays on this
+# script's stdin. $key_from_oneoff says whose keys were compared: the one-off
+# container reads the current .env, which the api container that starts after
+# the restore may not have (`compose start` keeps the old environment).
+key_answer=""
+key_verdicts() { # $1 = the output of a call
+  printf '%s\n' "$1" | grep -E '^(ENCRYPTION_KEY|INTEGRATION_ENCRYPTION_KEY) (match|mismatch|not-set-now|unchecked)$' || true
+}
+key_ask() {
+  local out rc=0
+  if [ "${#key_bound[@]}" -gt 0 ]; then
+    echo "Key check: asking the running $API_SERVICE container which keys it uses (waiting at most $key_timeout s) ..."
+  else
+    echo "Key check: asking the running $API_SERVICE container which keys it uses (this host has no timeout command, so there is no time limit) ..."
+  fi
+  out="$(${key_bound[@]+"${key_bound[@]}"} "${compose[@]}" exec -T "$API_SERVICE" node - check "$@" < "$key_js" 2>/dev/null)" || rc=$?
+  key_answer=""
+  if [ "$rc" -eq 0 ]; then key_answer="$(key_verdicts "$out")"; fi
+  if [ -n "$key_answer" ]; then return 0; fi
+  echo "Key check: the $API_SERVICE container did not answer (not running?); asking a one-off container instead (${compose[*]} run --rm --no-deps), which may have to build the image first ..."
+  rc=0
+  out="$("${compose[@]}" run --rm --no-deps -T --entrypoint node "$API_SERVICE" - check "$@" < "$key_js" 2>/dev/null)" || rc=$?
+  key_answer=""
+  if [ "$rc" -eq 0 ]; then key_answer="$(key_verdicts "$out")"; fi
+  if [ -n "$key_answer" ]; then
+    key_from_oneoff=1
+    return 0
+  fi
+  return 1
+}
+key_check() {
+  local fp_lines label valid n why why_var verdict notset_var
+  local tokens=()
+  fp_lines="$(tail -n "+$((completion_line + 1))" "$file" | grep -- '^-- triologue-key-fingerprint ' || true)"
+  if [ -z "$fp_lines" ]; then
+    key_say "Key check: this dump has no key fingerprint lines (an older dump, or one taken by hand): ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY could not be checked, so a wrong key will not be noticed."
+    return 0
+  fi
+  # A line counts only in the exact form this script and key-fingerprint.js
+  # know; a label with no such line, or with several, is not checked.
+  for label in ENCRYPTION_KEY INTEGRATION_ENCRYPTION_KEY; do
+    valid="$(printf '%s\n' "$fp_lines" | grep -E "^-- triologue-key-fingerprint v1 $label (not-set|salt=[0-9a-f]{32} scrypt=[0-9a-f]{64})\$" || true)"
+    n=0
+    if [ -n "$valid" ]; then n="$(printf '%s\n' "$valid" | wc -l | tr -d ' ')"; fi
+    if [ "$n" -eq 1 ]; then
+      if [[ "$valid" =~ salt=([0-9a-f]{32})\ scrypt=([0-9a-f]{64})$ ]]; then
+        tokens+=("$label=${BASH_REMATCH[1]}:${BASH_REMATCH[2]}")
+      else
+        tokens+=("$label=not-set")
+        printf -v "key_recorded_notset_$label" '%s' 1
+      fi
+    elif [ "$n" -eq 0 ]; then
+      printf -v "key_why_$label" '%s' "the dump has no valid fingerprint line for it (malformed or missing)"
+    else
+      printf -v "key_why_$label" '%s' "the dump has several fingerprint lines for it"
+    fi
+  done
+  key_answer=""
+  if [ "${#tokens[@]}" -gt 0 ] && [ -r "$key_js" ]; then
+    key_ask "${tokens[@]}" || true
+  fi
+  for label in ENCRYPTION_KEY INTEGRATION_ENCRYPTION_KEY; do
+    verdict="$(printf '%s\n' "$key_answer" | awk -v l="$label" '$1 == l { print $2; exit }')"
+    case "$verdict" in
+      match)
+        # A record of "not set" answers match when the key is not set here either.
+        notset_var="key_recorded_notset_$label"
+        if [ "${!notset_var:-0}" = 1 ]; then
+          key_say "Key check $label: not set in the dump and not set here."
+        else
+          key_say "Key check $label: matches the key of this installation."
+        fi ;;
+      mismatch)
+        key_say "⚠️  Key check $label: DOES NOT MATCH the key of this installation. After this restore the $(key_loss "$label") cannot be read."
+        key_warnings="$key_warnings$label (the $(key_loss "$label") stay unreadable)"$'\n' ;;
+      not-set-now)
+        key_say "⚠️  Key check $label: the dump was taken with a key, but $label is not set in this installation. After this restore the $(key_loss "$label") cannot be read."
+        key_warnings="$key_warnings$label not set (the $(key_loss "$label") stay unreadable)"$'\n' ;;
+      unchecked) key_say "Key check $label: not checked (the dump was taken without this key, so stored values could not be checked)." ;;
+      *)
+        why_var="key_why_$label"
+        why="${!why_var:-}"
+        if [ -z "$why" ]; then
+          if [ -r "$key_js" ]; then why="the api container and a one-off container gave no answer"; else why="$key_js is missing"; fi
+        fi
+        key_say "Key check $label: not checked ($why)." ;;
+    esac
+  done
+  if [ "$key_from_oneoff" -eq 1 ]; then
+    key_say "   The $API_SERVICE container did not answer, so the lines above compare the dump with .env (read by a one-off container), not with the container that starts after the restore. If .env was changed after that container was created, recreate it first: ${compose[*]} up -d $API_SERVICE"
+  fi
+  if [ -n "$key_warnings" ]; then
+    key_say "   To keep that data readable, cancel here, put the key the dump was taken with into .env, recreate the $API_SERVICE service (${compose[*]} up -d $API_SERVICE; a plain restart keeps the old environment) and run the restore again."
+  fi
+}
+# The same warnings once more after a committed restore, with the committed
+# status in front, so they are the last thing the operator reads about the data.
+repeat_key_warnings() {
+  [ -n "$key_warnings" ] || return 0
+  echo "⚠️  The restore is committed, but these keys do not match the dump:" || true
+  printf '   %s' "$key_warnings" || true
+  echo "   Stored secrets or connector tokens named above stay unreadable until the matching key is back in .env and the $API_SERVICE service is recreated." || true
+}
+
+key_check
 # The warning is echoed, not part of read -p: bash shows that prompt only when
 # input comes from a terminal, and the sentence has to be on record either way.
-echo "⚠️  The database $PG_DB is REPLACED by this dump: its current contents are dropped."
+printf '%s\n' "⚠️  Restoring from $file ..." "${key_report%$'\n'}" \
+  "⚠️  The database $PG_DB is REPLACED by this dump: its current contents are dropped."
 read -r -p "Continue? [y/N] " confirm || confirm=""
 if [ "$confirm" != "y" ]; then
   echo "Cancelled."
@@ -291,8 +445,10 @@ cat "$psql_out_file" 2>/dev/null || true
 if marker_in_output; then
   if [ "$pipeline_rc" -eq 0 ]; then
     echo "✅ Restored from $file" || true
+    repeat_key_warnings
   else
     echo "⚠️  Restored from $file: the commit marker came back, so the transaction committed, but psql exited $pipeline_rc after COMMIT;: check its output above for the post-commit error." >&2
+    repeat_key_warnings
     exit 1
   fi
 else

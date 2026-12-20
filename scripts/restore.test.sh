@@ -36,6 +36,7 @@ export FAKE_DOCKER_LOG="$WORKDIR/docker.log"
 export FAKE_DOCKER_PWD="$WORKDIR/docker.pwd"
 export FAKE_PSQL_IN="$WORKDIR/psql-stdin.sql"
 export FAKE_START_DONE="$WORKDIR/start.done"
+export FAKE_HANG_DONE="$WORKDIR/hang.done"
 PATH="$FAKE_BIN:$PATH"
 export PATH
 
@@ -61,10 +62,40 @@ cat > "$FAKE_BIN/docker" <<'STUB'
 echo "$*" >> "$FAKE_DOCKER_LOG"
 echo "$PWD" >> "$FAKE_DOCKER_PWD"
 sub=""
-for a in "$@"; do case "$a" in exec|stop|start) sub=$a; break;; esac; done
+for a in "$@"; do case "$a" in exec|stop|start|run) sub=$a; break;; esac; done
 print_marker() {
   awk -F\' '$1 == "SELECT " && $3 == " AS restore_marker;" {print $2}' "$FAKE_PSQL_IN"
 }
+# The key check (`compose exec -T api node - check <tokens>`, or the one-off
+# `compose run ... --entrypoint node api - check <tokens>` when the api does not
+# answer) runs the real derivation script, which is its stdin, with local node
+# and the test keys as the environment of the api container (FAKE_ENCRYPTION_KEY,
+# FAKE_INTEGRATION_KEY), so the rule under test is not reimplemented here.
+# FAKE_API_UP=0: the exec fails like a stopped container does. FAKE_KEY_MODE:
+# ok, garbage (exit 0 with an unexpected answer), fail (exit 1), verdictfail (the
+# right answer, then exit 1), hang (does not answer: it ends after 4 s on its
+# own, which it records in FAKE_HANG_DONE, so only a time limit that stops it
+# earlier leaves that file absent). FAKE_RUN_MODE does the same for the one-off
+# container.
+case "$*" in
+  *" - check "*)
+    mode="${FAKE_KEY_MODE:-ok}"
+    if [ "$sub" = exec ] && [ "${FAKE_API_UP:-1}" = 0 ]; then
+      echo "service \"api\" is not running" >&2; exit 1
+    fi
+    if [ "$sub" = run ]; then mode="${FAKE_RUN_MODE:-ok}"; fi
+    case "$mode" in
+      garbage) cat > /dev/null; echo "Container api-run-1 Created"; echo "ENCRYPTION_KEY match (a log line, not an answer)"; echo "hello"; exit 0 ;;
+      fail) cat > /dev/null; echo "key-fingerprint: failed" >&2; exit 1 ;;
+      hang) trap 'exit 1' TERM; sleep 4 >/dev/null 2>&1 & wait "$!"; : > "$FAKE_HANG_DONE"; exit 1 ;;
+      verdictfail)
+        while [ "$1" != - ]; do shift; done
+        ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@"
+        exit 1 ;;
+    esac
+    while [ "$1" != - ]; do shift; done
+    ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" exec node "$@" ;;
+esac
 if [ "$1" = compose ] && [ "$sub" = exec ]; then
   cat > "$FAKE_PSQL_IN"
   case "${FAKE_MODE:-ok}" in
@@ -144,6 +175,8 @@ new_case() {
   : > "$FAKE_START_DONE"
   unset FAKE_MODE FAKE_STOP_MODE FAKE_START_MODE API_SERVICE PG_SERVICE PG_USER PG_DB || true
   unset FILE COMPOSE || true
+  unset FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY FAKE_API_UP FAKE_KEY_MODE FAKE_RUN_MODE KEY_FINGERPRINT_TIMEOUT || true
+  rm -f "$FAKE_HANG_DONE"
 }
 answer() { # $1 = reply to the prompt, rest of env as set by the caller
   printf '%s\n' "$1" | bash "$SUT" > "$WORKDIR/out.txt" 2> "$WORKDIR/err.txt"
@@ -750,6 +783,419 @@ for sig in TERM HUP INT; do
   if [ -z "$(ls -A "$WORKDIR/tmp-marker-$sig")" ]; then pass "$sig after the marker: the psql output file is removed"; else fail "$sig after the marker: the psql output file is removed"; fi
 done
 set +m
+
+# 12. Key check (scripts/key-fingerprint.js through the api container). The fake
+# docker runs the real derivation script with local node and the FAKE_* test
+# keys as the environment of the api container, and the dumps below carry
+# records made by that same script (`node - make`), so the rule is not
+# reimplemented in the stub. Made-up, recognisable keys: nothing of the run
+# (output, recorded calls, files) may contain one.
+KEY_A='unit-test-ENCRYPTION-key-0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d'
+KEY_B='unit-test-INTEGRATION-key-9f8e7d6c5b4a39281706f5e4d3c2b1a0'
+KEY_X='unit-test-OTHER-ENCRYPTION-key-ffeeddccbbaa99887766554433221100'
+KEY_Y='unit-test-OTHER-INTEGRATION-key-00112233445566778899aabbccddeeff'
+fp_records() { # $1 = ENCRYPTION_KEY, $2 = INTEGRATION_ENCRYPTION_KEY
+  ENCRYPTION_KEY="$1" INTEGRATION_ENCRYPTION_KEY="$2" node - make < "$SCRIPT_DIR/key-fingerprint.js"
+}
+# A dump of the shape backup.sh publishes: the pg_dump trailer, a blank line,
+# then the record lines (stdin).
+dump_with_records() { # $1 = marker, stdin = lines after the trailer
+  dump_body_restrict "$1" k1k2k3 keep
+  printf '\n'
+  cat
+}
+norm_log() { sed -E 's/=[0-9a-f]{32}:[0-9a-f]{64}/=FP/g' "$FAKE_DOCKER_LOG"; }
+no_key_material() { # no key in output, calls or any file of the run
+  [ -z "$(grep -rlaF -e "$KEY_A" -e "$KEY_B" -e "$KEY_X" -e "$KEY_Y" "$WORKDIR" || true)" ]
+}
+key_line_re() { # $1 = variable, $2 = kind -> the regex of its result line
+  case "$2" in
+    match) echo "^Key check $1: matches the key of this installation\.\$" ;;
+    mismatch) echo "^⚠️  Key check $1: DOES NOT MATCH the key of this installation\. After this restore the .* cannot be read\.\$" ;;
+    notset) echo "^⚠️  Key check $1: the dump was taken with a key, but $1 is not set in this installation\." ;;
+    bothnotset) echo "^Key check $1: not set in the dump and not set here\.\$" ;;
+    nocheck) echo "^Key check $1: not checked \(the dump was taken without this key, so stored values could not be checked\)\.\$" ;;
+  esac
+}
+
+# 12a. Rows: key of the dump (ENCRYPTION_KEY, INTEGRATION_ENCRYPTION_KEY), key
+# of the running api container now, expected line per key. An empty value is a
+# key that is not set. Every row is confirmed with y: the restore runs (a
+# mismatch is the operator's decision, never a stop), the check call comes
+# before the api is stopped, and a mismatch is repeated after the restore.
+n=0
+while IFS='|' read -r d_enc d_int a_enc a_int e_enc e_int; do
+  n=$((n + 1))
+  new_case "keys-$n"
+  fp_records "$d_enc" "$d_int" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$a_enc"; FAKE_INTEGRATION_KEY="$a_int"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  rc=0
+  answer y || rc=$?
+  ok=1
+  [ "$rc" -eq 0 ] || ok=0
+  grep -Eq "$(key_line_re ENCRYPTION_KEY "$e_enc")" "$WORKDIR/out.txt" || ok=0
+  grep -Eq "$(key_line_re INTEGRATION_ENCRYPTION_KEY "$e_int")" "$WORKDIR/out.txt" || ok=0
+  # The check is the first call, ahead of the stop; the restore itself is as without a check.
+  [ "$(norm_log | sed -n 1p | cut -c1-33)" = 'compose exec -T api node - check ' ] || ok=0
+  [ "$(norm_log | sed -n '2,$p')" = "$EXPECTED_OK_LOG" ] || ok=0
+  restored_at=$(grep -n '✅ Restored from' "$WORKDIR/out.txt" | head -1 | cut -d: -f1)
+  repeat_at=$(grep -n 'The restore is committed, but these keys do not match the dump' "$WORKDIR/out.txt" | head -1 | cut -d: -f1 || true)
+  case "$e_enc $e_int" in
+    mismatch* | notset* | *" mismatch" | *" notset")
+      [ -n "$repeat_at" ] && [ "$repeat_at" -gt "$restored_at" ] || ok=0
+      ;;
+    *) [ -z "$repeat_at" ] || ok=0 ;;
+  esac
+  # A mismatch names the command that recreates the api (a plain restart keeps
+  # the old environment), the key is asked of the running container (no
+  # one-off notice, no .env comparison note), and the wait is announced first.
+  case "$e_enc $e_int" in
+    mismatch* | notset* | *" mismatch" | *" notset") grep -q 'recreate the api service (docker compose up -d api; a plain restart keeps the old environment)' "$WORKDIR/out.txt" || ok=0 ;;
+  esac
+  ! grep -q 'one-off\|compare the dump with .env' "$WORKDIR/out.txt" || ok=0
+  [ "$(grep -n '^Key check: asking the running api container which keys it uses (waiting at most 30 s) \.\.\.$' "$WORKDIR/out.txt" | cut -d: -f1)" -lt "$(grep -n 'Restoring from' "$WORKDIR/out.txt" | head -1 | cut -d: -f1)" ] || ok=0
+  case "$e_enc" in
+    mismatch | notset) grep -q 'user and project secrets' "$WORKDIR/out.txt" || ok=0 ;;
+  esac
+  case "$e_int" in
+    mismatch | notset) grep -q 'connector tokens' "$WORKDIR/out.txt" || ok=0 ;;
+  esac
+  if [ "$ok" = 1 ] && no_key_material; then
+    pass "key row $n (dump '${d_enc:+key}${d_enc:-none}'/'${d_int:+key}${d_int:-none}', now '${a_enc:+key}${a_enc:-none}'/'${a_int:+key}${a_int:-none}'): $e_enc, $e_int, restore runs, no key in output or files"
+  else
+    fail "key row $n: ok=$ok rc=$rc out=$(cat "$WORKDIR/out.txt") log=$(norm_log | tr '\n' '|')"
+  fi
+done <<ROWS
+$KEY_A|$KEY_B|$KEY_A|$KEY_B|match|match
+$KEY_A|$KEY_B|$KEY_X|$KEY_B|mismatch|match
+$KEY_A|$KEY_B|$KEY_A|$KEY_Y|match|mismatch
+$KEY_A|$KEY_B|$KEY_X|$KEY_Y|mismatch|mismatch
+$KEY_A|$KEY_B||$KEY_B|notset|match
+$KEY_A|$KEY_B|$KEY_A||match|notset
+$KEY_A||$KEY_A||match|bothnotset
+$KEY_A||$KEY_A|$KEY_B|match|nocheck
+||||bothnotset|bothnotset
+ROWS
+
+# 12b. A mismatch does not stop the restore on its own, and anything but y
+# cancels with nothing touched: the check call is the only docker call.
+for reply in n '' N yes; do
+  new_case "keys-cancel-${reply:-empty}"
+  fp_records "$KEY_A" "$KEY_B" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$KEY_X"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  rc=0
+  answer "$reply" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'Cancelled.' "$WORKDIR/out.txt" && grep -Eq "$(key_line_re ENCRYPTION_KEY mismatch)" "$WORKDIR/out.txt" \
+    && [ "$(wc -l < "$FAKE_DOCKER_LOG" | tr -d ' ')" = 1 ] && [ "$(norm_log | cut -c1-33)" = 'compose exec -T api node - check ' ] \
+    && ! grep -q 'The restore is committed' "$WORKDIR/out.txt"; then
+    pass "mismatch, reply '$reply': Cancelled., exit 0, the check is the only docker call, no committed repeat"
+  else
+    fail "mismatch, reply '$reply': rc=$rc log=$(norm_log | tr '\n' '|')"
+  fi
+done
+
+# 12c. The exit code after a committed restore with a later psql error stays 1
+# and the mismatch is repeated there too.
+new_case keys-post-commit-error
+fp_records "$KEY_A" "$KEY_B" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+FAKE_ENCRYPTION_KEY="$KEY_X"; FAKE_INTEGRATION_KEY="$KEY_B"; FAKE_MODE=marker_then_fail
+export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY FAKE_MODE
+rc=0
+answer y || rc=$?
+unset FAKE_MODE
+if [ "$rc" -eq 1 ] && grep -q 'The restore is committed, but these keys do not match the dump' "$WORKDIR/out.txt"; then
+  pass "committed restore with a post-commit psql error: exit 1 as before, the mismatch is repeated"
+else
+  fail "committed restore with a post-commit psql error: rc=$rc out=$(cat "$WORKDIR/out.txt")"
+fi
+
+# 12d. The api does not answer (stopped, crash-looping): a one-off container
+# without dependencies and with node as entrypoint is asked, and the output says
+# so. When that fails too (or answers anything but a verdict), the result is
+# not checked, never a match, and the restore can still go on. Rows: how the
+# exec call and the one-off call behave.
+n=0
+while IFS='|' read -r api_up key_mode run_mode want; do
+  n=$((n + 1))
+  new_case "keys-api-$n"
+  fp_records "$KEY_A" "$KEY_B" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  FAKE_API_UP=$api_up; FAKE_KEY_MODE=$key_mode; FAKE_RUN_MODE=$run_mode; export FAKE_API_UP FAKE_KEY_MODE FAKE_RUN_MODE
+  # A call that does not answer is stopped by a short limit, not waited for.
+  if [ "$key_mode" = hang ]; then KEY_FINGERPRINT_TIMEOUT=1; export KEY_FINGERPRINT_TIMEOUT; fi
+  rc=0
+  answer y || rc=$?
+  ok=1
+  [ "$rc" -eq 0 ] || ok=0
+  [ ! -e "$FAKE_HANG_DONE" ] || ok=0
+  [ "$(norm_log | tail -3)" = "$EXPECTED_OK_LOG" ] || ok=0
+  grep -q '^Key check: the api container did not answer (not running?); asking a one-off container instead (docker compose run --rm --no-deps), which may have to build the image first' "$WORKDIR/out.txt" || ok=0
+  grep -q '^compose run --rm --no-deps -T --entrypoint node api - check ' <<< "$(norm_log | sed -n 2p)" || ok=0
+  case "$want" in
+    match)
+      grep -Eq "$(key_line_re ENCRYPTION_KEY match)" "$WORKDIR/out.txt" || ok=0
+      grep -Eq "$(key_line_re INTEGRATION_ENCRYPTION_KEY match)" "$WORKDIR/out.txt" || ok=0
+      # The answer came from the one-off container, which read .env: the text
+      # says so and names the command that recreates the api.
+      grep -q '^   The api container did not answer, so the lines above compare the dump with .env (read by a one-off container), not with the container that starts after the restore\. If .env was changed after that container was created, recreate it first: docker compose up -d api$' "$WORKDIR/out.txt" || ok=0 ;;
+    notchecked)
+      ! grep -q 'compare the dump with .env' "$WORKDIR/out.txt" || ok=0
+      grep -q '^Key check ENCRYPTION_KEY: not checked (the api container and a one-off container gave no answer)\.$' "$WORKDIR/out.txt" || ok=0
+      grep -q '^Key check INTEGRATION_ENCRYPTION_KEY: not checked (the api container and a one-off container gave no answer)\.$' "$WORKDIR/out.txt" || ok=0
+      ! grep -q 'matches the key' "$WORKDIR/out.txt" || ok=0 ;;
+  esac
+  if [ "$ok" = 1 ] && no_key_material; then
+    pass "api not answering (up=$api_up, exec=$key_mode, one-off=$run_mode): one-off container asked, result $want, restore runs"
+  else
+    fail "api not answering row $n: ok=$ok rc=$rc out=$(cat "$WORKDIR/out.txt") log=$(norm_log | tr '\n' '|')"
+  fi
+done <<ROWS
+0|ok|ok|match
+0|ok|fail|notchecked
+0|ok|garbage|notchecked
+1|fail|ok|match
+1|fail|fail|notchecked
+1|garbage|garbage|notchecked
+1|hang|ok|match
+1|verdictfail|ok|match
+0|ok|verdictfail|notchecked
+ROWS
+
+# 12e. A dump without fingerprint lines (older, or taken by hand) is restored as
+# before: one line saying the keys could not be checked, and no docker call
+# beyond the restore's own.
+new_case keys-none
+dump_body_restrict NEW k1k2k3 keep > "$BACKUP_DIR/20200101_000000.sql"
+rc=0
+answer y || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$FAKE_DOCKER_LOG")" = "$EXPECTED_OK_LOG" ] \
+  && [ "$(grep -c 'Key check' "$WORKDIR/out.txt")" = 1 ] \
+  && grep -q '^Key check: this dump has no key fingerprint lines (an older dump, or one taken by hand): ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY could not be checked' "$WORKDIR/out.txt"; then
+  pass "a dump without fingerprint lines: one line, no extra docker call, restored as before"
+else
+  fail "a dump without fingerprint lines: rc=$rc log=$(tr '\n' '|' < "$FAKE_DOCKER_LOG") out=$(cat "$WORKDIR/out.txt")"
+fi
+
+# 12e2. A host without a timeout command: the check still asks the running api
+# container (once, no one-off container) and the line before it says there is no
+# time limit. The tools of the script are found through a directory of links
+# that leaves `timeout` out (the stubs come first).
+NO_TIMEOUT_BIN="$WORKDIR/bin-no-timeout"
+mkdir -p "$NO_TIMEOUT_BIN"
+for tool in sh bash env date mkdir chmod find rm wc tr sed grep head tail tar cut sort stat awk ls dirname basename mktemp sleep touch cmp cat mv cp ln node perl id uname readlink tee xargs seq kill; do
+  tool_path="$(command -v "$tool" 2>/dev/null || true)"
+  case "$tool_path" in /*) ln -s "$tool_path" "$NO_TIMEOUT_BIN/$tool" ;; esac
+done
+new_case keys-no-timeout
+fp_records "$KEY_A" "$KEY_B" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+rc=0
+PATH="$FAKE_BIN:$NO_TIMEOUT_BIN" answer y || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(norm_log | sed -n 1p | cut -c1-33)" = 'compose exec -T api node - check ' ] \
+  && [ "$(norm_log | sed -n '2,$p')" = "$EXPECTED_OK_LOG" ] \
+  && grep -q '^Key check: asking the running api container which keys it uses (this host has no timeout command, so there is no time limit) \.\.\.$' "$WORKDIR/out.txt" \
+  && grep -Eq "$(key_line_re ENCRYPTION_KEY match)" "$WORKDIR/out.txt" && grep -Eq "$(key_line_re INTEGRATION_ENCRYPTION_KEY match)" "$WORKDIR/out.txt"; then
+  pass "no timeout command: the running api container is asked without a limit, and the line says so"
+else
+  fail "no timeout command: rc=$rc out=$(cat "$WORKDIR/out.txt") log=$(norm_log | tr '\n' '|')"
+fi
+
+# 12e2b. A time limit that is not a plain positive number (0 would switch the
+# limit off) is ignored: the default 30 s applies and the line says so.
+n=0
+for limit in abc 0 1x 007 -5 ''; do
+  n=$((n + 1))
+  new_case "keys-bad-limit-$n"
+  fp_records "$KEY_A" "$KEY_B" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  KEY_FINGERPRINT_TIMEOUT="$limit"; export KEY_FINGERPRINT_TIMEOUT
+  rc=0
+  answer y || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q '^Key check: asking the running api container which keys it uses (waiting at most 30 s) \.\.\.$' "$WORKDIR/out.txt" \
+    && [ "$(norm_log | sed -n 1p | cut -c1-33)" = 'compose exec -T api node - check ' ] && [ "$(norm_log | sed -n '2,$p')" = "$EXPECTED_OK_LOG" ] \
+    && grep -Eq "$(key_line_re ENCRYPTION_KEY match)" "$WORKDIR/out.txt"; then
+    pass "time limit '$limit' is ignored: the default 30 s applies, the running api container answers"
+  else
+    fail "time limit '$limit': rc=$rc out=$(cat "$WORKDIR/out.txt") log=$(norm_log | tr '\n' '|')"
+  fi
+done
+unset KEY_FINGERPRINT_TIMEOUT
+
+# 12e3. The derivation script missing next to restore.sh (a checkout without it):
+# not checked with the reason, no docker call for the check and no notice that
+# one is being waited for; the restore itself goes on.
+new_case keys-js-missing
+lonely_root="$WORKDIR/lonely-restore-root"
+mkdir -p "$lonely_root/scripts"
+cp "$SUT" "$lonely_root/scripts/restore.sh"
+fp_records "$KEY_A" "$KEY_B" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+rc=0
+printf 'y\n' | bash "$lonely_root/scripts/restore.sh" > "$WORKDIR/out.txt" 2> "$WORKDIR/err.txt" || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$FAKE_DOCKER_LOG")" = "$EXPECTED_OK_LOG" ] \
+  && grep -qF "Key check ENCRYPTION_KEY: not checked ($lonely_root/scripts/key-fingerprint.js is missing)." "$WORKDIR/out.txt" \
+  && grep -qF "Key check INTEGRATION_ENCRYPTION_KEY: not checked ($lonely_root/scripts/key-fingerprint.js is missing)." "$WORKDIR/out.txt" \
+  && ! grep -q 'asking\|one-off' "$WORKDIR/out.txt"; then
+  pass "derivation script missing: not checked with the reason, no docker call for the check, restore goes on"
+else
+  fail "derivation script missing: rc=$rc out=$(cat "$WORKDIR/out.txt") log=$(tr '\n' '|' < "$FAKE_DOCKER_LOG")"
+fi
+
+# 12f. Malformed or doubtful fingerprint lines are never a match. The valid
+# INTEGRATION_ENCRYPTION_KEY record stays a match; the ENCRYPTION_KEY line is
+# damaged in the way of each row. Nothing from a record line reaches a command
+# line except a strictly checked token.
+recs="$(fp_records "$KEY_A" "$KEY_B")"
+good1="$(printf '%s\n' "$recs" | sed -n 1p)"
+good2="$(printf '%s\n' "$recs" | sed -n 2p)"
+fp_hex="${good1##*scrypt=}"
+n=0
+while IFS='|' read -r rowname; do
+  n=$((n + 1))
+  # shellcheck disable=SC2016
+  case "$rowname" in
+    short-salt) bad1="${good1/salt=????????????????????????????????/salt=abcd}" ;;
+    short-fingerprint) bad1="${good1%?}" ;;
+    uppercase-hex) bad1="${good1%scrypt=*}scrypt=$(printf '%s' "$fp_hex" | tr a-f A-F)" ;;
+    other-version) bad1="${good1/ v1 / v2 }" ;;
+    extra-parameter) bad1="$good1 N=1" ;;
+    trailing-space) bad1="$good1 " ;;
+    shell-text) bad1='-- triologue-key-fingerprint v1 ENCRYPTION_KEY $(touch pwned) `touch pwned` ; touch pwned' ;;
+    js-text) bad1="-- triologue-key-fingerprint v1 ENCRYPTION_KEY salt=00000000000000000000000000000000 scrypt=00000000000000000000000000000000000000000000000000000000000000';process.exit(0);'" ;;
+    unknown-label) bad1="${good1/ ENCRYPTION_KEY / OTHER_KEY }" ;;
+    no-fields) bad1='-- triologue-key-fingerprint ' ;;
+  esac
+  new_case "keys-malformed-$n"
+  printf '%s\n%s\n' "$bad1" "$good2" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  rc=0
+  answer y || rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -q '^Key check ENCRYPTION_KEY: not checked (the dump has no valid fingerprint line for it (malformed or missing))\.$' "$WORKDIR/out.txt" \
+    && grep -Eq "$(key_line_re INTEGRATION_ENCRYPTION_KEY match)" "$WORKDIR/out.txt" \
+    && ! grep -Eq "$(key_line_re ENCRYPTION_KEY match)" "$WORKDIR/out.txt" \
+    && ! grep -q ' ENCRYPTION_KEY=\|touch\|process' "$FAKE_DOCKER_LOG" \
+    && [ ! -e "$REPO_ROOT/pwned" ] && [ ! -e "$WORKDIR/pwned" ]; then
+    pass "malformed record ($rowname): ENCRYPTION_KEY not checked, the valid record still compared, nothing from the line reaches a command"
+  else
+    fail "malformed record ($rowname): rc=$rc out=$(cat "$WORKDIR/out.txt") log=$(tr '\n' '|' < "$FAKE_DOCKER_LOG")"
+  fi
+done <<'ROWS'
+short-salt
+short-fingerprint
+uppercase-hex
+other-version
+extra-parameter
+trailing-space
+shell-text
+js-text
+unknown-label
+no-fields
+ROWS
+# Two valid lines for one variable are ambiguous: not checked.
+new_case keys-duplicate
+printf '%s\n%s\n%s\n' "$good1" "$good1" "$good2" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+answer y || fail "duplicate record run exits 0"
+if grep -q '^Key check ENCRYPTION_KEY: not checked (the dump has several fingerprint lines for it)\.$' "$WORKDIR/out.txt" && grep -Eq "$(key_line_re INTEGRATION_ENCRYPTION_KEY match)" "$WORKDIR/out.txt"; then
+  pass "two valid lines for one variable: not checked"
+else
+  fail "two valid lines for one variable: $(cat "$WORKDIR/out.txt")"
+fi
+# Nothing valid at all: no docker call for the check, both not checked.
+new_case keys-all-malformed
+printf '%s\n%s\n' "${good1/ v1 / v2 }" "${good2/ v1 / v2 }" | dump_with_records NEW > "$BACKUP_DIR/20200101_000000.sql"
+answer y || fail "all malformed run exits 0"
+if [ "$(cat "$FAKE_DOCKER_LOG")" = "$EXPECTED_OK_LOG" ] && [ "$(grep -c 'not checked (the dump has no valid fingerprint line for it' "$WORKDIR/out.txt")" = 2 ]; then
+  pass "no valid record at all: both not checked, no docker call for the check"
+else
+  fail "no valid record at all: $(cat "$WORKDIR/out.txt") log=$(tr '\n' '|' < "$FAKE_DOCKER_LOG")"
+fi
+
+# 12g. Only lines after the last completion line count: a chat message in the
+# dump data that looks like a record (also with a completion line of its own
+# around it) can neither fake a match nor cause a mismatch.
+fake_enc="$(fp_records "$KEY_X" "$KEY_Y" | sed -n 1p)"
+fake_int="$(fp_records "$KEY_X" "$KEY_Y" | sed -n 2p)"
+fake_data() { # $1 = also quote a completion line around the fake records
+  printf -- '-- PostgreSQL database dump\n\\restrict k1k2k3\nCOPY messages (content) FROM stdin;\n'
+  if [ "$1" = quoted ]; then printf -- '-- PostgreSQL database dump complete\n'; fi
+  printf '%s\n%s\n' "$fake_enc" "$fake_int"
+  if [ "$1" = quoted ]; then printf -- '-- PostgreSQL database dump complete\n'; fi
+  printf -- '\\.\n-- PostgreSQL database dump complete\n\\unrestrict k1k2k3\n'
+}
+for shape in plain quoted; do
+  # No real record: the fakes are not read, nothing is asked.
+  new_case "keys-fake-only-$shape"
+  fake_data "$shape" > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$KEY_X"; FAKE_INTEGRATION_KEY="$KEY_Y"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  answer y || fail "fake-only ($shape) run exits 0"
+  if [ "$(cat "$FAKE_DOCKER_LOG")" = "$EXPECTED_OK_LOG" ] && grep -q '^Key check: this dump has no key fingerprint lines' "$WORKDIR/out.txt" && ! grep -q 'matches the key' "$WORKDIR/out.txt"; then
+    pass "record-like data lines ($shape) without a real record: no match, no check"
+  else
+    fail "record-like data lines ($shape) without a real record: $(cat "$WORKDIR/out.txt")"
+  fi
+  # A real record after the trailer: the fakes (which would mismatch, or match
+  # the wrong key) are not the ones compared.
+  new_case "keys-fake-and-real-$shape"
+  { fake_data "$shape"; printf '\n'; fp_records "$KEY_A" "$KEY_B"; } > "$BACKUP_DIR/20200101_000000.sql"
+  FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  answer y || fail "fake-and-real ($shape) run exits 0"
+  if grep -Eq "$(key_line_re ENCRYPTION_KEY match)" "$WORKDIR/out.txt" && grep -Eq "$(key_line_re INTEGRATION_ENCRYPTION_KEY match)" "$WORKDIR/out.txt" && ! grep -q 'DOES NOT MATCH' "$WORKDIR/out.txt"; then
+    pass "record-like data lines ($shape) next to a real record: the real one is compared"
+  else
+    fail "record-like data lines ($shape) next to a real record: $(cat "$WORKDIR/out.txt")"
+  fi
+done
+
+# 12h. The derivation script is also a command line contract of its own
+# (`node - check <token>...`, `node - make`): restore.sh hands it only tokens it
+# has checked, but the script takes nothing from an argument on trust either.
+# Rows: arguments -> exact stdout. A token of any other form is ignored, a
+# variable is answered once, and an unknown mode exits 2 with nothing on stdout.
+# The v1-fixed-record row is the format contract: a record of format v1 for a
+# made-up key (KEY_A) and salt, computed once with node's scryptSync (N 32768,
+# r 8, p 1, salt "triologue/key-fingerprint/v1/ENCRYPTION_KEY" NUL salt), must
+# keep matching. A change of the cost or of the label would make every older
+# dump report a wrong key, and needs a new format version instead.
+tok_good="$(printf '%s\n' "$recs" | sed -n 1p | sed 's/.*ENCRYPTION_KEY salt=\(.*\) scrypt=\(.*\)/ENCRYPTION_KEY=\1:\2/')"
+tok_hex32=00112233445566778899aabbccddeeff
+tok_hex64=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+node_check() { ENCRYPTION_KEY="$KEY_A" INTEGRATION_ENCRYPTION_KEY='' node - check "$@" < "$SCRIPT_DIR/key-fingerprint.js" 2>/dev/null; }
+n=0
+while IFS='|' read -r rowname arg1 arg2 expect; do
+  n=$((n + 1))
+  out="$(node_check ${arg1:+"$arg1"} ${arg2:+"$arg2"} || true)"
+  if [ "$out" = "$(printf '%b' "$expect")" ]; then pass "node check token row ($rowname)"; else fail "node check token row ($rowname): got [$out]"; fi
+done <<ROWS
+key-matches|$tok_good||ENCRYPTION_KEY match
+v1-fixed-record|ENCRYPTION_KEY=00112233445566778899aabbccddeeff:7fedc510ea18c1443869875525458f8da559a2790bbd33563729aa56c2d5e4f8||ENCRYPTION_KEY match
+key-differs|ENCRYPTION_KEY=$tok_hex32:$tok_hex64||ENCRYPTION_KEY mismatch
+recorded-not-set-key-now|ENCRYPTION_KEY=not-set||ENCRYPTION_KEY unchecked
+both-not-set|INTEGRATION_ENCRYPTION_KEY=not-set||INTEGRATION_ENCRYPTION_KEY match
+recorded-key-none-now|INTEGRATION_ENCRYPTION_KEY=$tok_hex32:$tok_hex64||INTEGRATION_ENCRYPTION_KEY not-set-now
+answered-once|ENCRYPTION_KEY=not-set|ENCRYPTION_KEY=not-set|ENCRYPTION_KEY unchecked
+short-salt|ENCRYPTION_KEY=abcd:$tok_hex64||
+short-fingerprint|ENCRYPTION_KEY=$tok_hex32:abcd||
+long-salt|ENCRYPTION_KEY=${tok_hex32}00:$tok_hex64||
+uppercase-hex|ENCRYPTION_KEY=0011223344556677889AABBCCDDEEFF0:$tok_hex64||
+unknown-variable|OTHER_KEY=not-set||
+lower-case-variable|encryption_key=not-set||
+trailing-text|ENCRYPTION_KEY=not-set extra||
+leading-text|x ENCRYPTION_KEY=not-set||
+cost-parameter|ENCRYPTION_KEY=$tok_hex32:$tok_hex64:N=1||
+record-line|-- triologue-key-fingerprint v1 ENCRYPTION_KEY not-set||
+no-argument|||
+ROWS
+for mode_args in "make extra" "bogus" ""; do
+  rc=0
+  # shellcheck disable=SC2086
+  out="$(ENCRYPTION_KEY="$KEY_A" node - $mode_args < "$SCRIPT_DIR/key-fingerprint.js" 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 2 ] && [ -z "$out" ]; then pass "node '$mode_args': exit 2, nothing on stdout"; else fail "node '$mode_args': rc=$rc out=[$out]"; fi
+done
+# Whatever it prints, it never prints a key.
+out="$( { ENCRYPTION_KEY="$KEY_A" INTEGRATION_ENCRYPTION_KEY="$KEY_B" node - make < "$SCRIPT_DIR/key-fingerprint.js"; ENCRYPTION_KEY="$KEY_A" INTEGRATION_ENCRYPTION_KEY="$KEY_B" node - check "$tok_good" < "$SCRIPT_DIR/key-fingerprint.js"; } 2>&1)"
+if ! grep -qF -e "$KEY_A" -e "$KEY_B" <<< "$out"; then pass "node make and check print no key"; else fail "node make and check print a key"; fi
 
 echo "passed=$pass_count failed=$fail_count"
 [ "$fail_count" -eq 0 ]

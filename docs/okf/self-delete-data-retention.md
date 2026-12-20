@@ -261,7 +261,12 @@ only. A later or stale write that names the id again is not prevented.
   a database dump to `backups/pre-deploy/` (`scripts/pre-deploy-backup.sh`);
   those dumps keep a deleted user's data too, up to `KEEP_PRE_DEPLOY` (default
   5) of them, and `backup.sh`'s age pass (`KEEP_DAYS`) also removes them. No
-  purge of existing backups is done.
+  purge of existing backups is done. Both scripts end each dump with two
+  comment lines that hold a salted scrypt fingerprint of `ENCRYPTION_KEY` and
+  `INTEGRATION_ENCRYPTION_KEY` (or `not-set`), computed in the `api` container.
+  They hold no key and no personal data, so they change nothing in the
+  retention picture above; see
+  [secrets-and-encryption-keys.md](secrets-and-encryption-keys.md).
 - **Microsoft Teams.** Messages that an earlier version posted to a Teams
   channel (`[senderName] content`) cannot be recalled by this service. Agent
   messages are no longer posted to Teams.

@@ -13,6 +13,10 @@ FAKE_BIN="$WORKDIR/bin"
 mkdir -p "$FAKE_BIN"
 trap 'rm -rf "$WORKDIR"' EXIT
 export FAKE_DOCKER_LOG="$WORKDIR/docker.log"
+export FAKE_HANG_DONE="$WORKDIR/hang.done"
+export FAKE_CAT_STARTED="$WORKDIR/cat.started"
+export FAKE_CAT_RELEASE="$WORKDIR/cat.release"
+REAL_PATH="$PATH"
 PATH="$FAKE_BIN:$PATH"
 export PATH
 
@@ -36,9 +40,39 @@ valid_dump_body() {
 }
 
 # Fake docker: FAKE_MODE selects the behaviour of `docker exec ... pg_dump`.
+# `docker exec -i <container> node - make` is the key fingerprint call: it runs
+# the real derivation script (the stub's stdin) with local node and the test
+# keys as the environment of the api container, so the rule under test is not
+# reimplemented here. FAKE_KEYS_MODE: ok, down (container not running),
+# nodefail (node exits non-zero), garbage (exits 0 with an unexpected answer),
+# extra (the right two lines and a third one), swapped (the two lines in the
+# other order), dupenc and dupint (the line of one key twice),
+# badform1 and badform2 (the right variable, a fingerprint of the wrong form),
+# blockfile (the scratch path next to the dump is a dangling symlink, so the
+# write to it fails, which stands for a full disk), hang (the call does not
+# answer: it ends after 4 s on its own, which it records in FAKE_HANG_DONE, so
+# only a time limit that stops it earlier leaves that file absent).
 cat > "$FAKE_BIN/docker" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
+if [ "$1" = exec ] && [ "$2" = -i ] && [ "$4" = node ]; then
+  case "${FAKE_KEYS_MODE:-ok}" in
+    ok) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" exec node "$@" ;;
+    down) echo "Error response from daemon: container $3 is not running" >&2; exit 1 ;;
+    hang) trap 'trap - TERM; kill -TERM $$' TERM; sleep 4 >/dev/null 2>&1 & wait "$!"; : > "$FAKE_HANG_DONE"; exit 1 ;;
+    nodefail) cat > /dev/null; echo "key-fingerprint: failed" >&2; exit 1 ;;
+    garbage) cat > /dev/null; echo "hello"; exit 0 ;;
+    extra) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@"; echo "-- one more comment line"; exit 0 ;;
+    swapped) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@" | awk '{a[NR]=$0} END{for(i=NR;i>0;i--)print a[i]}'; exit 0 ;;
+    dupenc) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@" | sed -n '1p;1p'; exit 0 ;;
+    dupint) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@" | sed -n '2p;2p'; exit 0 ;;
+    badform1) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@" | sed '1s/ scrypt=.*/ scrypt=zz/'; exit 0 ;;
+    badform2) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@" | sed '2s/ scrypt=.*/ scrypt=zz/'; exit 0 ;;
+    blockfile)
+      for t in "$BACKUP_DIR"/pre-deploy/.*.sql.tmp; do [ -f "$t" ] && ln -s /nonexistent-dir-of-the-test/fp "${t%.sql.tmp}.fp.sql.tmp"; done
+      shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" exec node "$@" ;;
+  esac
+fi
 case "${FAKE_MODE:-ok}" in
   ok) cat "$FAKE_DUMP" ;;
   empty) : ;;
@@ -56,6 +90,35 @@ case "${FAKE_MODE:-ok}" in
 esac
 STUB
 chmod +x "$FAKE_BIN/docker"
+# FAKE_CAT_HANG=1: the copy of the dump into the extended file starts, says so
+# in FAKE_CAT_STARTED and stays open until FAKE_CAT_RELEASE exists, so a signal
+# can arrive while the extended copy is being written. Every other call goes to
+# the real cat.
+cat > "$FAKE_BIN/cat" <<'STUB'
+#!/bin/sh
+real=/bin/cat
+[ -x "$real" ] || real=/usr/bin/cat
+if [ "${FAKE_CAT_HANG:-0}" = 1 ] && [ "$#" = 1 ]; then
+  case "$1" in
+    */.*.sql.tmp)
+      "$real" "$1"
+      : > "$FAKE_CAT_STARTED"
+      while [ ! -e "$FAKE_CAT_RELEASE" ]; do sleep 0.1; done
+      exit 0 ;;
+  esac
+fi
+exec "$real" "$@"
+STUB
+chmod +x "$FAKE_BIN/cat"
+# A directory with the tools of the script under test, found through the real
+# PATH, and without `timeout`: a host without it (the stubs in $FAKE_BIN come
+# first on the PATH of such a run).
+NO_TIMEOUT_BIN="$WORKDIR/bin-no-timeout"
+mkdir -p "$NO_TIMEOUT_BIN"
+for tool in sh bash env date mkdir chmod find rm wc tr sed grep head tail tar cut sort stat awk ls dirname basename mktemp sleep touch cmp cat mv cp ln node perl id uname readlink tee xargs seq kill; do
+  tool_path="$(PATH="$REAL_PATH" command -v "$tool" 2>/dev/null || true)"
+  case "$tool_path" in /*) ln -s "$tool_path" "$NO_TIMEOUT_BIN/$tool" ;; esac
+done
 export FAKE_DUMP="$WORKDIR/valid.sql"
 valid_dump_body > "$FAKE_DUMP"
 
@@ -64,7 +127,7 @@ new_case() {
   export BACKUP_DIR
   mkdir -p "$BACKUP_DIR"
   : > "$FAKE_DOCKER_LOG"
-  unset KEEP_PRE_DEPLOY PG_CONTAINER PG_USER PG_DB || true
+  unset KEEP_PRE_DEPLOY PG_CONTAINER PG_USER PG_DB API_CONTAINER || true
 }
 run_sut() {
   sh "$SUT" > "$WORKDIR/out.txt" 2> "$WORKDIR/err.txt"
@@ -88,7 +151,9 @@ if run_sut; then
   # shellcheck disable=SC2012
   f=$(ls "$d")
   if echo "$f" | grep -q "^$STAMP_RE\$"; then pass "dump name is a UTC stamp .sql"; else fail "dump name is a UTC stamp .sql ($f)"; fi
-  if cmp -s "$d/$f" "$FAKE_DUMP"; then pass "published dump has the dumped content"; else fail "published dump has the dumped content"; fi
+  # The dumped content is the prefix of the published file (the key fingerprint
+  # lines follow it, see below).
+  if head -c "$(wc -c < "$FAKE_DUMP" | tr -d ' ')" "$d/$f" | cmp -s - "$FAKE_DUMP"; then pass "published dump has the dumped content"; else fail "published dump has the dumped content"; fi
   # shellcheck disable=SC2012
   if [ "$(ls -ld "$d" | cut -c1-10)" = "drwx------" ] && [ "$(ls -l "$d/$f" | cut -c1-10)" = "-rw-------" ]; then pass "dir 700 and file 600"; else fail "dir 700 and file 600"; fi
 else
@@ -112,6 +177,7 @@ for mode in empty tiny nomarker fail; do
   fi
   if grep -q '^\[backup\] FATAL' "$WORKDIR/err.txt"; then pass "$mode dump prints [backup] FATAL"; else fail "$mode dump prints [backup] FATAL"; fi
   if [ "$(count_in "$BACKUP_DIR/pre-deploy")" = 0 ]; then pass "$mode dump leaves no file (not even a temp file)"; else fail "$mode dump leaves no file"; fi
+  if ! grep -q ' node ' "$FAKE_DOCKER_LOG"; then pass "$mode dump is refused before any key fingerprint call"; else fail "$mode dump is refused before any key fingerprint call"; fi
 done
 FAKE_MODE=ok; export FAKE_MODE
 
@@ -366,6 +432,182 @@ if [ "$rc" -ne 0 ]; then pass "missing helper exits non-zero"; else fail "missin
 if grep -q '^\[backup\] FATAL helper .* missing; the deploy is aborted before anything changed' "$WORKDIR/err.txt"; then pass "missing helper prints [backup] FATAL helper"; else fail "missing helper prints [backup] FATAL helper: $(cat "$WORKDIR/err.txt")"; fi
 if [ ! -e "$BACKUP_DIR/pre-deploy" ] && [ "$(count_in "$BACKUP_DIR")" = 0 ]; then pass "missing helper creates nothing"; else fail "missing helper creates nothing"; fi
 if [ ! -s "$FAKE_DOCKER_LOG" ]; then pass "missing helper never calls docker"; else fail "missing helper never calls docker"; fi
+
+# 11. Key fingerprint at the end of the dump (scripts/dump-key-fingerprint.sh,
+# scripts/key-fingerprint.js). Made-up, recognisable keys: the scan below looks
+# for them, and for SHA-256 of each (the server's cipher key of the stored
+# OAuth tokens), in every file and recorded call of the run.
+KEY_A='unit-test-ENCRYPTION-key-0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d'
+KEY_B='unit-test-INTEGRATION-key-9f8e7d6c5b4a39281706f5e4d3c2b1a0'
+FP_RE_ENC='^-- triologue-key-fingerprint v1 ENCRYPTION_KEY (not-set|salt=[0-9a-f]{32} scrypt=[0-9a-f]{64})$'
+FP_RE_INT='^-- triologue-key-fingerprint v1 INTEGRATION_ENCRYPTION_KEY (not-set|salt=[0-9a-f]{32} scrypt=[0-9a-f]{64})$'
+# The anchored completion check, the same helper the script under test uses.
+# shellcheck source=dump-complete.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/dump-complete.sh"
+sha256_hex() { printf '%s' "$1" | node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(0)).digest("hex"))'; }
+published() { # the one published dump of the current case
+  # shellcheck disable=SC2012
+  echo "$BACKUP_DIR/pre-deploy/$(ls "$BACKUP_DIR/pre-deploy" | head -1)"
+}
+secret_files() { # files of the run that hold a key or SHA-256 of a key
+  grep -rlaF -e "$KEY_A" -e "$KEY_B" -e "$(sha256_hex "$KEY_A")" -e "$(sha256_hex "$KEY_B")" "$WORKDIR" || true
+}
+# Rows: ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY as given to the api
+# container, and the expected record form of each. An empty key is not set.
+FAKE_MODE=ok; export FAKE_MODE
+FAKE_KEYS_MODE=ok; export FAKE_KEYS_MODE
+n=0
+while IFS='|' read -r enc int want_enc want_int; do
+  n=$((n + 1))
+  new_case "keys-$n"
+  FAKE_ENCRYPTION_KEY="$enc"; FAKE_INTEGRATION_KEY="$int"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+  if run_sut; then
+    f=$(published)
+    ok=1
+    dump_is_complete "$f" || ok=0
+    [ "$(grep -c '^-- triologue-key-fingerprint ' "$f")" = 2 ] || ok=0
+    grep '^-- triologue-key-fingerprint ' "$f" | sed -n 1p | grep -Eq "$FP_RE_ENC" || ok=0
+    grep '^-- triologue-key-fingerprint ' "$f" | sed -n 2p | grep -Eq "$FP_RE_INT" || ok=0
+    grep '^-- triologue-key-fingerprint ' "$f" | sed -n 1p | grep -q "$want_enc" || ok=0
+    grep '^-- triologue-key-fingerprint ' "$f" | sed -n 2p | grep -q "$want_int" || ok=0
+    [ "$(count_in "$BACKUP_DIR/pre-deploy")" = 1 ] || ok=0
+    # The size the run reports is the size of the dump it published.
+    grep -qF "pre-deploy dump written: $f ($(wc -c < "$f" | tr -d ' ') bytes)" "$WORKDIR/out.txt" || ok=0
+    if [ "$ok" = 1 ]; then pass "keys row $n: complete dump ends with a record per key ($want_enc, $want_int)"; else fail "keys row $n: complete dump ends with a record per key ($want_enc, $want_int)"; fi
+    if [ -z "$(secret_files)" ]; then pass "keys row $n: no key or SHA-256 of a key in any file or docker call"; else fail "keys row $n: key material in $(secret_files)"; fi
+  else
+    fail "keys row $n: run exits 0"; cat "$WORKDIR/err.txt"
+  fi
+done <<ROWS
+$KEY_A|$KEY_B|scrypt=|scrypt=
+$KEY_A||scrypt=|not-set
+|$KEY_B|not-set|scrypt=
+||not-set|not-set
+ROWS
+unset FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+
+# The api container is the one API_CONTAINER names (default triologue-api).
+new_case api-container
+FAKE_ENCRYPTION_KEY="$KEY_A"; export FAKE_ENCRYPTION_KEY
+run_sut || fail "default api container run exits 0"
+if grep -q '^exec -i triologue-api node - make$' "$FAKE_DOCKER_LOG"; then pass "the key fingerprint is computed in triologue-api by default"; else fail "default api container: $(cat "$FAKE_DOCKER_LOG")"; fi
+new_case api-container-override
+API_CONTAINER=my-api run_sut || fail "overridden api container run exits 0"
+if grep -q '^exec -i my-api node - make$' "$FAKE_DOCKER_LOG"; then pass "API_CONTAINER selects the api container"; else fail "API_CONTAINER override: $(cat "$FAKE_DOCKER_LOG")"; fi
+unset FAKE_ENCRYPTION_KEY
+
+# A fresh salt per dump, a label per key (equal keys, unequal values), and no
+# value equal to SHA-256 of a key.
+FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_A"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+new_case salt-1
+run_sut || fail "salt run 1 exits 0"
+grep '^-- triologue-key-fingerprint ' "$(published)" > "$WORKDIR/fp1.txt"
+new_case salt-2
+run_sut || fail "salt run 2 exits 0"
+grep '^-- triologue-key-fingerprint ' "$(published)" > "$WORKDIR/fp2.txt"
+salt1=$(sed -n 1p "$WORKDIR/fp1.txt" | sed 's/.* salt=\([0-9a-f]*\) .*/\1/')
+salt2=$(sed -n 1p "$WORKDIR/fp2.txt" | sed 's/.* salt=\([0-9a-f]*\) .*/\1/')
+v_enc=$(sed -n 1p "$WORKDIR/fp1.txt" | sed 's/.* scrypt=//')
+v_int=$(sed -n 2p "$WORKDIR/fp1.txt" | sed 's/.* scrypt=//')
+if [ -n "$salt1" ] && [ "$salt1" != "$salt2" ]; then pass "a fresh salt per dump"; else fail "a fresh salt per dump ($salt1 / $salt2)"; fi
+if [ -n "$v_enc" ] && [ "$v_enc" != "$v_int" ]; then pass "equal keys give different values per label"; else fail "equal keys give different values per label"; fi
+if [ "$v_enc" != "$(sha256_hex "$KEY_A")" ] && [ "$v_int" != "$(sha256_hex "$KEY_A")" ]; then pass "no recorded value is SHA-256 of a key"; else fail "no recorded value is SHA-256 of a key"; fi
+unset FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+
+# 12. A fingerprint that cannot be computed never blocks the deploy: the valid
+# dump is published byte for byte as pg_dump gave it, the script exits 0, the
+# warning names the reason and is no FATAL, and no temp file is left.
+# Rows: fake api mode -> reason text.
+FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+while IFS='|' read -r mode reason; do
+  new_case "keysfail-$mode"
+  FAKE_KEYS_MODE=$mode; export FAKE_KEYS_MODE
+  rm -f "$FAKE_HANG_DONE"
+  rc=0
+  case "$mode" in
+    # A call that does not answer is stopped by a short limit; a host without
+    # a timeout command makes no docker call for the fingerprint at all.
+    hang) (KEY_FINGERPRINT_TIMEOUT=1; export KEY_FINGERPRINT_TIMEOUT; run_sut) || rc=$? ;;
+    notimeout) FAKE_KEYS_MODE=ok; export FAKE_KEYS_MODE; (PATH="$FAKE_BIN:$NO_TIMEOUT_BIN"; export PATH; run_sut) || rc=$? ;;
+    *) run_sut || rc=$? ;;
+  esac
+  if [ ! -e "$FAKE_HANG_DONE" ]; then pass "$mode: no docker call is waited for"; else fail "$mode: the hanging call was waited for"; fi
+  if [ "$mode" = notimeout ]; then
+    if ! grep -q ' node ' "$FAKE_DOCKER_LOG"; then pass "$mode: no docker call for the fingerprint"; else fail "$mode: docker was called: $(cat "$FAKE_DOCKER_LOG")"; fi
+  fi
+  d="$BACKUP_DIR/pre-deploy"
+  if [ "$rc" -eq 0 ] && [ "$(count_in "$d")" = 1 ] && cmp -s "$(published)" "$FAKE_DUMP"; then pass "$mode: dump published unchanged, exit 0"; else fail "$mode: dump published unchanged, exit 0 (rc=$rc files=$(count_in "$d"))"; fi
+  if grep -q '^\[backup\] WARNING: no key fingerprint recorded in the dump' "$WORKDIR/err.txt" && grep -q "$reason" "$WORKDIR/err.txt" && ! grep -q 'FATAL' "$WORKDIR/err.txt"; then pass "$mode: warning names the reason, no FATAL"; else fail "$mode: warning: $(cat "$WORKDIR/err.txt")"; fi
+  if [ -z "$(secret_files)" ]; then pass "$mode: no key material in any file or output"; else fail "$mode: key material in $(secret_files)"; fi
+done <<'ROWS'
+down|docker exec into triologue-api failed with exit 1
+nodefail|docker exec into triologue-api failed with exit 1
+garbage|gave an unexpected answer
+extra|gave an unexpected answer
+swapped|gave an unexpected answer
+dupenc|gave an unexpected answer
+dupint|gave an unexpected answer
+badform1|gave an unexpected answer
+badform2|gave an unexpected answer
+blockfile|cannot write the extended copy
+hang|docker exec into triologue-api did not answer within 1 s, exit
+notimeout|there is no timeout command on this host
+ROWS
+FAKE_KEYS_MODE=ok; export FAKE_KEYS_MODE
+unset FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+
+# 13. Missing fingerprint helper: the script next to dump-complete.sh only
+# fails with the documented [backup] FATAL prefix before it creates anything.
+new_case missing-fp-helper
+lonely_dir="$WORKDIR/lonely-pre-deploy-fp"
+mkdir -p "$lonely_dir"
+cp "$SUT" "$lonely_dir/pre-deploy-backup.sh"
+cp "$SCRIPT_DIR/dump-complete.sh" "$lonely_dir/dump-complete.sh"
+rc=0
+sh "$lonely_dir/pre-deploy-backup.sh" > "$WORKDIR/out.txt" 2> "$WORKDIR/err.txt" || rc=$?
+if [ "$rc" -ne 0 ] && grep -q '^\[backup\] FATAL helper .*dump-key-fingerprint.sh missing; the deploy is aborted before anything changed' "$WORKDIR/err.txt" && [ ! -e "$BACKUP_DIR/pre-deploy" ] && [ ! -s "$FAKE_DOCKER_LOG" ]; then pass "missing fingerprint helper: FATAL before anything is created or called"; else fail "missing fingerprint helper: rc=$rc $(cat "$WORKDIR/err.txt")"; fi
+
+# 14. The derivation script missing next to the helpers: a warning, the dump is
+# published as is and the exit stays 0 (the deploy is not blocked).
+new_case missing-fp-js
+lonely_dir="$WORKDIR/lonely-pre-deploy-js"
+mkdir -p "$lonely_dir"
+cp "$SUT" "$SCRIPT_DIR/dump-complete.sh" "$SCRIPT_DIR/dump-key-fingerprint.sh" "$lonely_dir/"
+rc=0
+sh "$lonely_dir/pre-deploy-backup.sh" > "$WORKDIR/out.txt" 2> "$WORKDIR/err.txt" || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(count_in "$BACKUP_DIR/pre-deploy")" = 1 ] && cmp -s "$(published)" "$FAKE_DUMP" \
+  && grep -q '^\[backup\] WARNING: no key fingerprint recorded in the dump (.*key-fingerprint.js is missing)' "$WORKDIR/err.txt" \
+  && ! grep -q ' node ' "$FAKE_DOCKER_LOG"; then
+  pass "derivation script missing: warning, dump published as is, exit 0, no docker call for it"
+else
+  fail "derivation script missing: rc=$rc err=$(cat "$WORKDIR/err.txt")"
+fi
+
+# 15. A TERM while the extended copy is being written leaves no temp file and
+# publishes nothing: the scratch file of the copy is part of the cleanup. ash
+# acts on the signal once the running copy returns.
+new_case signal-extended-copy
+FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
+rm -f "$FAKE_CAT_STARTED" "$FAKE_CAT_RELEASE"
+FAKE_CAT_HANG=1 sh "$SUT" > "$WORKDIR/out.txt" 2> "$WORKDIR/err.txt" < /dev/null &
+spid=$!
+tries=0
+while [ ! -e "$FAKE_CAT_STARTED" ] && [ "$tries" -lt 100 ]; do
+  sleep 0.1; tries=$((tries + 1))
+done
+seen_copy=0
+if [ -e "$FAKE_CAT_STARTED" ] && [ -n "$(find "$BACKUP_DIR/pre-deploy" -maxdepth 1 -name '.*.fp.sql.tmp' -print)" ]; then seen_copy=1; fi
+kill -TERM "$spid" 2> /dev/null || true
+: > "$FAKE_CAT_RELEASE"
+rc=0
+wait "$spid" || rc=$?
+if [ "$seen_copy" = 1 ] && [ "$rc" -ne 0 ] && [ "$(count_in "$BACKUP_DIR/pre-deploy")" = 0 ]; then
+  pass "a TERM during the extended copy: exit non-zero, no temp file, nothing published"
+else
+  fail "a TERM during the extended copy: seen_copy=$seen_copy rc=$rc left=$(find "$BACKUP_DIR/pre-deploy" -mindepth 1 -maxdepth 1 | tr '\n' ' ')"
+fi
+unset FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
 
 echo "passed=$pass_count failed=$fail_count"
 [ "$fail_count" -eq 0 ]

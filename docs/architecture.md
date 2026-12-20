@@ -140,7 +140,7 @@ the second one.
 | `server/uploads` (bind mount in production, named volume in dev) | Attachment files; the database rows hold only the path | Served only through `/api/files/` with an access check, never statically |
 | `api_data` volume (`/app/data`) | Nothing the api reads: the daily mention counter moved to Redis, and an old `mention-limits.json` left here is unused | Still mounted and checked for writability at start |
 | `api_logs` volume (`/app/logs`, production api) | The api's winston log files (`error.log`, `combined.log`), bounded by size only (about 10 MB, at most 5 files each), with no time limit | Survives an api container recreate, and the volume needs no `chown` on a fresh or existing host; not part of a backup; see [deployment](deployment.md) "Application logs" |
-| `backups/` | Dumps and archives written by `make backup` | Same host disk as the database; see [deployment](deployment.md) |
+| `backups/` | Dumps and archives written by `make backup` | Same host disk as the database; see [deployment](deployment.md). Not in them: `ENCRYPTION_KEY` and `INTEGRATION_ENCRYPTION_KEY`, which a restore needs (a dump ends with a salted fingerprint of each, never the key) |
 
 Secrets in the database are encrypted with `ENCRYPTION_KEY`, and OAuth tokens
 of the connectors with a separate `INTEGRATION_ENCRYPTION_KEY`; see

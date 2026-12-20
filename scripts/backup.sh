@@ -11,6 +11,11 @@
 #   <ts>.sql                 pg_dump
 #   <ts>.uploads.tar.gz      the uploads directory (host bind mount)
 #   <ts>.api_data.tar.gz     /app/data of the api container (api_data volume)
+# The dump ends with comment lines that hold a salted fingerprint of
+# ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY (never a key), computed in the
+# api container (scripts/dump-key-fingerprint.sh): scripts/restore.sh compares
+# them with the keys of the installation it restores into. A fingerprint that
+# cannot be computed is reported and does not stop the run.
 # If either archive fails the script exits non-zero (the dump, if valid, is
 # still kept), skips the off-host copy and skips rotation, so a broken set
 # never pushes a complete older set out.
@@ -42,6 +47,16 @@ fi
 # shellcheck source=dump-complete.sh
 # shellcheck disable=SC1091
 . "$helper"
+# Key fingerprint at the end of the dump: same reasoning, same two lines.
+fp_helper="$(dirname "$0")/dump-key-fingerprint.sh"
+fp_js="$(dirname "$0")/key-fingerprint.js"
+if [ ! -r "$fp_helper" ]; then
+  echo "backup: helper $fp_helper missing, refusing to run" >&2
+  exit 1
+fi
+# shellcheck source=dump-key-fingerprint.sh
+# shellcheck disable=SC1091
+. "$fp_helper"
 
 BACKUP_DIR="${BACKUP_DIR:-$(cd "$(dirname "$0")/.." && pwd)/backups}"
 # Strip trailing slashes (a bare "/" stays) so the paths find prints start
@@ -109,7 +124,9 @@ uploads_out="$BACKUP_DIR/$ts.uploads.tar.gz"
 data_tmp="$BACKUP_DIR/.$ts.$$.api_data.tar.gz.tmp"
 data_out="$BACKUP_DIR/$ts.api_data.tar.gz"
 
-cleanup() { rm -f "$tmp" "$uploads_tmp" "$data_tmp"; }
+fp_tmp="$BACKUP_DIR/.$ts.$$.fp.sql.tmp"
+
+cleanup() { rm -f "$tmp" "$fp_tmp" "$uploads_tmp" "$data_tmp"; }
 trap cleanup EXIT
 
 docker exec "$PG_CONTAINER" pg_dump --clean --if-exists -U "$PG_USER" "$PG_DB" > "$tmp"
@@ -137,6 +154,12 @@ if [ "$dump_rc" -ne 0 ]; then
   echo "backup: dump is incomplete or corrupt ($dump_why), refusing to keep it" >&2
   exit 1
 fi
+
+# Key fingerprint, appended only to the validated dump and checked again
+# inside the helper before it replaces the temp file. A failure is reported
+# there and does not stop the run: the valid dump is published either way.
+dump_append_key_fingerprint "$tmp" "$fp_tmp" "$API_CONTAINER" "$fp_js" "backup:" || true
+size=$(wc -c < "$tmp" | tr -d ' ')
 
 mv "$tmp" "$out"
 echo "backup: wrote $out ($size bytes)"

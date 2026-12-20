@@ -532,13 +532,70 @@ so the dump carries them. A restore of a dump taken before the table existed
 has no mappings: register each Teams channel again through
 `POST /api/teams/mappings` (see `docs/AZURE_APP_REGISTRATION.md`).
 
+#### The encryption keys are not in the backup
+
+A restore also needs the two keys that encrypt stored credentials, and no backup
+file holds them (a key in a dump would give every reader of the dump the means
+to read what the key protects):
+
+| Variable | Without it, after a restore |
+| --- | --- |
+| `ENCRYPTION_KEY` | the user and project secrets (the Secrets pages and the project Secrets panel) are in the database and cannot be read |
+| `INTEGRATION_ENCRYPTION_KEY` | the stored connector tokens (SharePoint and Jira) cannot be read; every connector has to be authorized again |
+
+Both keys are needed for a complete restore. Keep a copy of both outside this
+host and apart from the backup sets: a copy next to the checkout on the same
+disk is lost with the host and does not count, and a copy stored beside the
+dumps hands the dump's reader the keys. A password manager or a secrets vault
+is the usual place. Do this once when the keys are set, and again whenever you
+change one. `JWT_SECRET` needs no such copy: a new value only signs everybody
+out, and people sign in again.
+
+Instead of the keys, every dump carries a **fingerprint** of each, so a restore
+can tell a wrong key. `scripts/backup.sh` and `scripts/pre-deploy-backup.sh` end
+the published dump with a blank line and two comment lines, one per key (SQL
+ignores them, so the dump loads, and passes the completion check, as before):
+
+```
+-- triologue-key-fingerprint v1 ENCRYPTION_KEY salt=<32 hex> scrypt=<64 hex>
+-- triologue-key-fingerprint v1 INTEGRATION_ENCRYPTION_KEY salt=<32 hex> scrypt=<64 hex>
+```
+
+A key that is not set (or empty) is recorded as `not-set` instead. The
+fingerprint is an scrypt value over the key with a fresh random salt per dump
+and the variable name as a label, so it is not a hash of the key that could be
+used as one, two dumps of the same keys look unrelated, and a guess of the key
+costs an scrypt run per try (a short or typed key is still weaker than a random
+one: use a random key). The fingerprint lines travel with the dump, also off the
+host and in the dumps of `backups/pre-deploy/`; the three-file contract of
+`BACKUP_REMOTE_CMD`, the rotation and `make backup-freshness` are unchanged.
+
+The fingerprint is computed in the `api` container, where the server reads the
+keys, by a script that the backup streams into that container's `node`
+(`scripts/key-fingerprint.js`; it needs no change to the api image, and the
+keys never appear in a command line, a log or a file). If it cannot be computed
+(the `api` container is stopped or crash-looping, or `node` fails there), the
+valid dump is still published, the output says `no key fingerprint recorded in
+the dump` and why, and a restore of that dump reports its keys as not checked.
+`backup.sh` keeps its result for a stopped `api` container: it fails on the
+`api_data` archive and keeps the dump. `pre-deploy-backup.sh` still exits 0, so
+a deploy that repairs a broken `api` is not stopped by it. The one docker call
+runs under `timeout -k 5 30` (30 seconds, `KEY_FINGERPRINT_TIMEOUT` changes it),
+so an `api` container that does not answer holds either script for about 35
+seconds at most, and a call that runs out of time counts as a failure like any
+other: the valid dump is published without lines, and the output says the call
+did not answer in time. On a host without a `timeout` command the fingerprint is
+skipped, with a line that says so, rather than called without a limit.
+
 Relay-driven deploys (`.relay.yml`) do not call `make backup` and do not run
 `scripts/backup.sh`: the relay container is `node:22-alpine` with busybox `sh`
 and no bash. Instead the first `pre_update` entry after the `.env` self-heal runs
 `scripts/pre-deploy-backup.sh` (POSIX sh), a **dump only**: it runs `pg_dump`
 through the docker socket, checks the dump (size and the same anchored
 completion check as `backup.sh`, shared via `scripts/dump-complete.sh`), and
-publishes it as `backups/pre-deploy/<UTC stamp>.sql`, because the `api`
+publishes it as `backups/pre-deploy/<UTC stamp>.sql` (with the key
+fingerprint lines, see [The encryption keys are not in the
+backup](#the-encryption-keys-are-not-in-the-backup)), because the `api`
 container's entrypoint runs `prisma migrate deploy` on start and a migration
 touches only the database. It keeps the newest `KEEP_PRE_DEPLOY` dumps
 (default 5, range 1 to 1000) and deletes nothing else, nothing in `backups/`
@@ -606,6 +663,11 @@ ConnectTimeout=...`). With `BACKUP_REMOTE_CMD` unset or empty nothing is copied
 and the script behaves as without the hook. The remote copy is not rotated by
 this script; prune it on the remote side. Use credentials that can only add
 files, so a compromised host cannot delete the off-host copies.
+
+The off-host copy holds the three files and, in the dump, the key fingerprints,
+never the keys. A restore on a replacement host needs the two keys as well, so
+keep them apart from these copies, see [The encryption keys are not in the
+backup](#the-encryption-keys-are-not-in-the-backup).
 
 ### Restore
 
@@ -683,6 +745,53 @@ Extraction adds and overwrites files; it does not delete files that exist now
 but were not in the archive. On a fresh host, extract before the first user
 traffic. For an off-host copy, fetch the
 three files of one stamp back into `backups/` first.
+
+#### Key check at restore
+
+Before the prompt, while the `api` is still running, `scripts/restore.sh`
+compares the fingerprints at the end of the dump with the keys of the running
+`api` container and prints one line per key:
+
+| Line | Meaning | What to do |
+| --- | --- | --- |
+| `Key check <VAR>: matches the key of this installation.` | the key is the one the dump was taken with | nothing |
+| `Key check <VAR>: not set in the dump and not set here.` | the dump was taken without this key and the installation has none either | nothing to compare, nothing to lose |
+| `Key check <VAR>: DOES NOT MATCH ...` | another key now: after the restore the data the variable protects (named in the line) cannot be read | cancel, put the key the dump was taken with into `.env` and recreate the `api`, or restore knowing the loss |
+| `Key check <VAR>: the dump was taken with a key, but <VAR> is not set in this installation ...` | the dump has a key, this installation has none | same as above |
+| `Key check <VAR>: not checked (...)` | nothing could be compared. The line says why: the dump has no valid line for it, neither the `api` nor a one-off container answered, or the dump was taken without this key while the installation has one now (stored values could not be checked) | the restore is not blocked, a wrong key will not be noticed |
+| `Key check: this dump has no key fingerprint lines ...` | an older dump, or one taken by hand | as before, one line, no further check |
+
+A mismatch does not stop the restore by itself: you decide at the prompt, and
+anything but `y` cancels with nothing touched. After a committed restore the
+mismatch is repeated at the end of the output. The exit codes are unchanged.
+Only lines after the last pg_dump completion line count, so a chat message in
+the dump that looks like a fingerprint line changes nothing.
+
+The key of the running `api` container is the one compared, so a key changed in
+`.env` counts only after the container is recreated (`docker compose up -d api`;
+a plain `restart` or `start` keeps the old environment). The check prints a line
+before it asks (`Key check: asking the running api container ...`) and waits at
+most 30 seconds for the container (`KEY_FINGERPRINT_TIMEOUT` changes the limit;
+on a host without a `timeout` command it waits without one, and the line says
+so). When the `api` does not answer, because it is not running or not in time,
+the check starts a one-off `api` container without its dependencies
+(`docker compose run --rm --no-deps`, node as the entrypoint, so no migration
+runs; if the image is missing, compose builds it first, which can take a while,
+and the output says so), without a time limit. That container reads the current
+`.env`, not the environment of the container that `make restore` starts again
+afterwards, so when its answer is used the output adds a line that says the
+comparison is with `.env` and names the command that recreates the `api`
+(`docker compose up -d api`); run it first if `.env` was changed after the
+container was created. A one-off container that exits with an error gives no
+answer, whatever it printed. When it fails too, the keys are reported as not
+checked and the restore can still go on.
+
+**A new host.** `make local-env` generates new random values for `JWT_SECRET`
+and `ENCRYPTION_KEY` whenever `.env` has none, so a fresh checkout would start
+with other keys than the dump was taken with. Put the old `ENCRYPTION_KEY` (and
+`INTEGRATION_ENCRYPTION_KEY`, when you used a connector) into `.env` before the
+first start, and do not run `make local-env` over them; `JWT_SECRET` may be new.
+Then restore and read the key check.
 
 A dump taken by a relay deploy lives in `backups/pre-deploy/`, which
 `make restore` and `make backup-list` do not read by default (they only glob
