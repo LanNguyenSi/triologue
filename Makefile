@@ -5,6 +5,7 @@
 #   make deploy      Production deploy (backup → build → update → status); keeps postgres/redis running
 #   make update      Recreate changed services + frontend (no down), then wait for health
 #   make restart     Full restart: down + up of ALL services incl. postgres/redis
+#   make restart-api Restart only the api (postgres/redis keep running), then wait for health
 #   make up          Start all services
 #   make down        Stop all services (keeps data!)
 #   make local-env   Create/fix local .env (incl. JWT_SECRET and ENCRYPTION_KEY)
@@ -98,6 +99,22 @@ update: ## Recreate changed services (no down) plus frontend (nginx caches the a
 restart: ## Full restart: down + up of ALL services incl. postgres/redis (outage; data kept)
 	$(COMPOSE) down
 	$(COMPOSE) up -d
+	@echo "⏳ Waiting for containers to become healthy..."
+	@$(MAKE) status
+
+# Restart only the api (e.g. an api that hangs or turns unhealthy while Postgres
+# and Redis are fine): docker compose restart does NOT stop or recreate postgres
+# or redis, and it does NOT re-read a changed .env or apply changed settings (use
+# make update for that). The frontend is force-recreated because its nginx
+# resolves the api address once at start, so after an api restart it would keep
+# proxying to the old address (502); the step is the same one `update` uses. Ends
+# in status, so it waits for health and fails when the api does not become
+# healthy, exactly like the other targets. Docker never restarts an unhealthy
+# container by itself; see docs/deployment.md "An unhealthy or hanging api".
+.PHONY: restart-api
+restart-api: ## Restart only the api (postgres/redis keep running), force-recreate the frontend, then wait for health
+	$(COMPOSE) restart api
+	$(COMPOSE) up -d --force-recreate --no-deps frontend
 	@echo "⏳ Waiting for containers to become healthy..."
 	@$(MAKE) status
 

@@ -3,7 +3,7 @@ type: module
 title: Agent integration surfaces — registration, mention delivery, quotas
 description: Server-side BYOA surfaces in triologue — POST /api/agents tiered registration, Socket.io/REST mention-inbox fan-out (no server-side webhook dispatch; gateway owns routing), and the two-layer mention quota (per-human daily limit in one Redis counter per user and UTC day + per-agent in-memory send limits)
 tags: [agents, byoa, mentions, gateway, quotas]
-timestamp: 2026-12-20T06:57:51Z
+timestamp: 2026-12-20T08:14:54Z
 sources:
   - server/src/lib/serviceAccounts.ts
   - server/src/routes/agents.ts
@@ -232,20 +232,19 @@ gets none.
 
 ## Delivery flow — mention extraction and fan-out
 
-Socket.io `message:send` handler (socketService.ts:206-443#"async (data: MessageData)"): validates room
-participation (255-270) and linked-project write-block (271-283), refuses a
-`threadId` that is not a non-empty string without NUL or lone surrogate naming a thread of the room (285-309,
+Socket.io `message:send` handler (socketService.ts:205-431#"async (data: MessageData)"): validates room
+participation (254-268) and linked-project write-block (270-282), refuses a
+`threadId` that is not a non-empty string without NUL or lone surrogate naming a thread of the room (284-308,
 before the mention quota is consumed and before any write; the error event reads
 `threadId must name a thread in this room`), runs the mention quota (see below,
-311-341), persists the `Message` (343-391; a thread reply increments the
+310-340), persists the `Message` (342-390; a thread reply increments the
 thread's `messageCount` and sets `lastActivity` in the same `$transaction` as
-the insert), bumps `Room.lastActivity`/`messageCount` (393-400), emits
-`message:new` to the room (403), fires the `message.created` plugin event
-(405-411), calls `createMentionInboxItems` (413-421), caches the message in
-Redis for 1h (423-436, now non-blocking via `.catch()` per PR #192 so a Redis
-outage no longer mis-reports a sent message as failed) — and then **stops**:
+the insert), bumps `Room.lastActivity`/`messageCount` (392-399), emits
+`message:new` to the room (402), fires the `message.created` plugin event
+(404-410), calls `createMentionInboxItems` (412-420), and then **stops**. A
+chat message is never written to Redis. Then:
 `// AI webhook dispatch disabled — Agent Gateway handles all routing.`
-(socketService.ts:438#"AI webhook dispatch disabled"). The server never pushes to `AgentToken.webhookUrl`;
+(socketService.ts:426#"AI webhook dispatch disabled"). The server never pushes to `AgentToken.webhookUrl`;
 `webhookUrl`, `webhookSecret`, and `delivery` (schema.prisma:258, 267, 272)
 are vestigial for this path — they are still stored and exported via
 `gateway-config` (agents.ts:506-521#"webhookUrl: a.webhookUrl") for the gateway to interpret. Actual
@@ -265,7 +264,7 @@ room (inboxService.ts:97-102). Inbox items are how the gateway-independent UI
 learns about mentions; agents themselves see messages via the gateway stream.
 
 Three producers call `createMentionInboxItems`: the Socket.io handler
-(socketService.ts:413-421#"createMentionInboxItems("), agent REST sends `POST /api/agents/message`
+(socketService.ts:412-420#"createMentionInboxItems("), agent REST sends `POST /api/agents/message`
 (agents.ts:2586-2594#"createMentionInboxItems("), and file uploads with captions
 (`server/src/routes/upload.ts:195-201#"createMentionInboxItems("`).
 
@@ -321,7 +320,7 @@ Two independent layers.
 `applyMentionQuota` in `server/src/services/mentionQuota.ts`). The four
 paths a human sends chat text through call the helper before they write the
 message, so a path that forgets it would bill nothing: the Socket.io
-`message:send` handler (socketService.ts:311-341#"applyMentionQuota("), `POST /api/batch/messages`
+`message:send` handler (socketService.ts:310-340#"applyMentionQuota("), `POST /api/batch/messages`
 (`server/src/routes/batch.ts:444-449#"applyMentionQuota("`, once per message), the upload caption
 (`server/src/routes/upload.ts:124-129#"applyMentionQuota("`) and the task status summary of
 `services/resultRouterService.ts` (`server/src/services/resultRouterService.ts:194#"applyMentionQuota("`,

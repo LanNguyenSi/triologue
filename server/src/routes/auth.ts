@@ -781,7 +781,7 @@ const DELETED_AGENT_DISPLAY_NAME = 'Deleted agent';
 // matching is not attempted), and on multi-use codes another user created
 // that this user only redeemed (the note is the creator's label for the
 // whole code, and the code stays active); the agent_audit_log residuals named below; log
-// files (winston, rotated by size), Redis message cache (one hour TTL) and
+// files (winston, rotated by size), the Redis
 // presence set, database backups (retention per
 // scripts/backup.sh), posts already sent to Microsoft Teams, and anything a
 // client stored locally (not inspected).

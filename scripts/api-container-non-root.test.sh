@@ -164,6 +164,19 @@ const uploadMounts = (Array.isArray(devApi.volumes) ? devApi.volumes : []).map((
 if (uploadMounts.length !== 1) fail(`FAIL: docker-compose.dev.yml: api must mount /app/uploads exactly once, found ${uploadMounts.length}`);
 else if (uploadMounts[0].type === "bind" || /^[./~$]/.test(uploadMounts[0].source)) fail(`FAIL: docker-compose.dev.yml: api /app/uploads must be a named volume, not the host path ${uploadMounts[0].source}`);
 else if (!Object.prototype.hasOwnProperty.call(docs["docker-compose.dev.yml"].volumes || {}, uploadMounts[0].source)) fail(`FAIL: docker-compose.dev.yml: api /app/uploads volume ${uploadMounts[0].source} is not declared under volumes`);
+// Production api keeps /app/logs (winston error.log, combined.log) in a named
+// volume, so the logs survive an api container recreate and a fresh or existing
+// host needs no chown (Docker seeds a new empty volume from the image's node-owned
+// /app/logs, uid 1000). A host bind mount would need a chown, so it is refused.
+const prodApi = ((docs["docker-compose.yml"] || {}).services || {}).api || {};
+const logMounts = (Array.isArray(prodApi.volumes) ? prodApi.volumes : []).map((v) => {
+  if (v && typeof v === "object") return { target: String(v.target || ""), source: String(v.source || ""), type: String(v.type || "") };
+  const [source, target] = String(v).split(":");
+  return { target: target || "", source, type: /^[./~$]/.test(source) ? "bind" : "volume" };
+}).filter((m) => m.target === "/app/logs");
+if (logMounts.length !== 1) fail(`FAIL: docker-compose.yml: api must mount /app/logs exactly once, found ${logMounts.length}`);
+else if (logMounts[0].type === "bind" || /^[./~$]/.test(logMounts[0].source)) fail(`FAIL: docker-compose.yml: api /app/logs must be a named volume, not the host path ${logMounts[0].source}`);
+else if (!Object.prototype.hasOwnProperty.call((docs["docker-compose.yml"] || {}).volumes || {}, logMounts[0].source)) fail(`FAIL: docker-compose.yml: api /app/logs volume ${logMounts[0].source} is not declared under volumes`);
 if (bad === 0) console.log("ok: no findings");
 process.exit(bad ? 1 : 0);
 NODE
@@ -237,6 +250,9 @@ control dev-no-cap-drop docker-compose.dev.yml '/^    cap_drop: \[ALL\]$/d' '^  
 control dev-uploads-bind docker-compose.dev.yml 's|^      - uploads_data:/app/uploads$|      - ./server/uploads:/app/uploads|' '^      - uploads_data:/app/uploads$' 'must be a named volume'
 control dev-uploads-undeclared docker-compose.dev.yml '/^  uploads_data:$/,+1d' '^  uploads_data:$' 'is not declared under volumes'
 control dev-uploads-unmounted docker-compose.dev.yml '/^      - uploads_data:\/app\/uploads$/d' '^      - uploads_data:/app/uploads$' 'must mount /app/uploads exactly once'
+control prod-logs-bind docker-compose.yml 's|^      - api_logs:/app/logs$|      - ./server/logs:/app/logs|' '^      - api_logs:/app/logs$' '/app/logs must be a named volume'
+control prod-logs-undeclared docker-compose.yml '/^  api_logs:$/,+1d' '^  api_logs:$' '/app/logs volume api_logs is not declared under volumes'
+control prod-logs-unmounted docker-compose.yml '/^      - api_logs:\/app\/logs$/d' '^      - api_logs:/app/logs$' 'must mount /app/logs exactly once'
 
 # A compose build.target names the stage that runs: a target stage without USER
 # must fail even when the last stage of the file has one.
@@ -253,6 +269,56 @@ elif printf '%s\n' "$out" | grep -qF 'stage other): no USER'; then
   pass "control: target-stage fails with 'stage other): no USER'"
 else
   fail "control: target-stage failed, but not with 'stage other): no USER': $out"
+fi
+
+# ── The entrypoint's writability refusal ─────────────────────────────────────
+#
+# The real server/entrypoint.sh, with /app/ pointed at a temp tree and cut off
+# after its directory check (the rest needs a database), run as the caller. A
+# directory the caller cannot write must stop it with exit 1 and a FATAL line
+# that names the directory and, for the log directory, the api_logs volume. Not
+# run as root: root writes to a 555 directory. A foreign owner cannot be set
+# without root either, so only the unwritable case is covered.
+
+entrypoint_run() { # entrypoint_run <case name> <directory to make unwritable or "none">
+  local name="$1" locked="$2" tree script
+  tree="$WORKDIR/ep-$name"
+  mkdir -p "$tree/uploads" "$tree/data" "$tree/logs"
+  if [ "$locked" != "none" ]; then chmod 555 "$tree/$locked"; fi
+  script="$WORKDIR/ep-$name.sh"
+  if [ "$(grep -c '^echo "Waiting for database..."$' "$ROOT/server/entrypoint.sh")" -ne 1 ]; then
+    echo "ERROR: entrypoint case $name: the cut-off anchor is not in server/entrypoint.sh exactly once" >&2
+    exit 2
+  fi
+  sed -e "s#/app/#$tree/#g" -e '/^echo "Waiting for database..."$/,$d' "$ROOT/server/entrypoint.sh" > "$script"
+  EP_STATUS=0
+  EP_OUT="$(sh "$script" 2>&1)" || EP_STATUS=$?
+  if [ "$locked" != "none" ]; then chmod 755 "$tree/$locked"; fi
+  EP_TREE="$tree"
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP: entrypoint refusal cases need a non-root caller"
+else
+  entrypoint_run all-writable none
+  if [ "$EP_STATUS" -eq 0 ] && [ -z "$EP_OUT" ]; then
+    pass "entrypoint: writable uploads, data and logs directories pass the check"
+  else
+    fail "entrypoint: writable directories were refused (exit $EP_STATUS): $EP_OUT"
+  fi
+  for d in uploads data logs; do
+    entrypoint_run "locked-$d" "$d"
+    if [ "$EP_STATUS" -eq 1 ] && printf '%s\n' "$EP_OUT" | grep -qF "FATAL: $EP_TREE/$d is not writable by uid"; then
+      pass "entrypoint: an unwritable /app/$d is refused with exit 1 and a FATAL line"
+    else
+      fail "entrypoint: an unwritable /app/$d was not refused (exit $EP_STATUS): $EP_OUT"
+    fi
+  done
+  if printf '%s\n' "$EP_OUT" | grep -qF 'api_logs'; then
+    pass "entrypoint: the refusal for /app/logs names the api_logs volume"
+  else
+    fail "entrypoint: the refusal for /app/logs does not name the api_logs volume: $EP_OUT"
+  fi
 fi
 
 echo ""

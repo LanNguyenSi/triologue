@@ -40,6 +40,13 @@ services:
   redis:
     image: redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b
     container_name: triologue-dev-redis
+    # Same memory bound and policy as the production redis in
+    # docker-compose.yml (256mb maxmemory, noeviction): Redis never drops a live
+    # mention counter or presence entry to stay under the bound; at the bound it
+    # refuses writes instead. Only these two options are passed to redis-server,
+    # so RDB snapshots and the unprivileged redis user are unchanged. No container
+    # mem_limit here: that ceiling is production-only (see docker-compose.yml).
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
     networks:
