@@ -5,7 +5,10 @@
  * the composer was hundreds of Tab presses away).
  *
  * - Exactly one message row is a tab stop (tabIndex 0): the last row the user
- *   focused, else the newest. All other rows are tabIndex -1.
+ *   focused, else the newest. All other rows are tabIndex -1. System messages
+ *   are rows too: the feed holds one article per message, system messages
+ *   included, so they take part in the roving tabindex, in the position
+ *   counting and in the arrow-key movement.
  * - Arrow keys, Home and End move focus between rows while a row has focus.
  * - A row's action buttons and its add-reaction button are tab stops only
  *   while focus is inside that row; hovering never changes the tab order.
@@ -236,7 +239,7 @@ describe("message list is a feed with one roving tab stop", () => {
     expect(first().className).not.toContain("mt-0 ");
   });
 
-  it("the newest user message is the default stop even when a system message is newer", () => {
+  it("the newest message is the default stop also when it is a system message", () => {
     render(
       <Harness
         messages={[
@@ -246,8 +249,9 @@ describe("message list is a feed with one roving tab stop", () => {
       />,
     );
 
-    expect(rows().length).toBe(4);
-    expect(rows().map((r) => r.tabIndex)).toEqual([-1, -1, -1, 0]);
+    expect(rows().length).toBe(5);
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, -1, -1, -1, 0]);
+    expect(rowOf(5).getAttribute("data-message-row")).toBe("sys");
   });
 
   it("a remembered row that is no longer in the list falls back to the newest", async () => {
@@ -322,7 +326,7 @@ describe("arrow keys move between rows", () => {
     expect(rows().map((r) => r.tabIndex)).toEqual([-1, -1, -1, 0]);
   });
 
-  it("system banners are skipped by the arrow keys", async () => {
+  it("arrow keys move over a system banner like over any other row", async () => {
     const user = userEvent.setup();
     render(
       <Harness
@@ -336,6 +340,13 @@ describe("arrow keys move between rows", () => {
 
     focusEl(rowOf(1));
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rowOf(2));
+    expect(rowOf(2).getAttribute("data-message-row")).toBe("sys");
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(rowOf(3));
+    await user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(rowOf(2));
   });
 
@@ -443,8 +454,24 @@ describe("focus after the focused row is removed", () => {
     const link = document.querySelector('a[href="/approvals"]') as HTMLElement;
     expect(link).not.toBeNull();
     focusEl(link);
+    // The link sits in the system row, so that row is the focused row now.
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, -1, -1, -1, 0]);
     rerender(<Harness messages={withBanner.filter((m) => m.id !== "m2")} />);
     expect(document.activeElement).toBe(link);
+  });
+
+  it("moves to the neighbouring row when the focused system row is removed", () => {
+    const banner = mk("sys", alice, 55, {
+      messageType: "SYSTEM",
+      content: JSON.stringify({ type: "approval_request", connectorId: "github", actionId: "merge_pull_request", riskLevel: "high" }),
+    });
+    const withBanner = [mk("m1", alice, 60), banner, mk("m2", bob, 50)];
+    const { rerender } = render(<Harness messages={withBanner} />);
+
+    focusEl(rowOf(2));
+    rerender(<Harness messages={withBanner.filter((m) => m.id !== "sys")} />);
+    expect(document.activeElement).toBe(rowOf(2));
+    expect(rowOf(2).getAttribute("data-message-row")).toBe("m2");
   });
 
   it("does nothing when the removed row was not the focused one", () => {
@@ -650,6 +677,62 @@ describe("focusable content of a row follows the row", () => {
     expect(rows().map((r) => r.tabIndex)).toEqual([-1, 0, -1, -1]);
     expect(document.activeElement).toBe(link());
   });
+
+  it("Tab reaches the approvals link of the newest row, a system row, after one stop on the row", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        messages={[
+          ...four,
+          mk("sys", alice, 1, {
+            messageType: "SYSTEM",
+            content: JSON.stringify({ type: "approval_request", connectorId: "github", actionId: "merge", riskLevel: "high" }),
+          }),
+        ]}
+      />,
+    );
+
+    const after = screen.getByText("after-list");
+    const stops: Element[] = [];
+    while (document.activeElement !== after && stops.length < 10) {
+      await user.tab();
+      if (document.activeElement) stops.push(document.activeElement);
+    }
+    // before-list, the system row (the only tab stop of the feed), its
+    // approvals link, after-list.
+    expect(stops[0].textContent).toBe("before-list");
+    expect(stops[1]).toBe(rowOf(5));
+    expect(stops[2]).toBe(within(rowOf(5)).getByRole("link", { name: /Approvals/ }));
+    // One stop per row of the feed: the feed hands over at its single tab stop,
+    // which is the newest row (the system row), and its link is next.
+    expect(stops.length).toBe(4);
+    expect(stops[3].textContent).toBe("after-list");
+  });
+
+  it("the approvals link of an inactive system row is out of the tab order but still works with a click", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        messages={[
+          mk("m1", alice, 60),
+          mk("m2", bob, 50),
+          mk("sys", alice, 1, {
+            messageType: "SYSTEM",
+            content: JSON.stringify({ type: "approval_request", connectorId: "github", actionId: "merge", riskLevel: "high" }),
+          }),
+        ]}
+      />,
+    );
+
+    const approvals = within(rowOf(3)).getByRole("link", { name: /Approvals/ });
+    expect(approvals.tabIndex).toBe(-1);
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, -1, 0]);
+
+    approvals.addEventListener("click", (e) => e.preventDefault());
+    await user.click(approvals);
+    expect(document.activeElement).toBe(approvals);
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, -1, 0]);
+  });
 });
 
 describe("feed semantics of a row", () => {
@@ -675,7 +758,7 @@ describe("feed semantics of a row", () => {
     expect(screen.getAllByRole("article", { name: /^Alice\b/ })).toContain(grouped);
   });
 
-  it("the set size is unknown (-1) while older messages can still be loaded, and counts only user messages", () => {
+  it("the set size is unknown (-1) while older messages can still be loaded, and counts every message once they cannot", () => {
     store.hasMoreMessages = true;
     render(<Harness />);
     expect(rowOf(1).getAttribute("aria-setsize")).toBe("-1");
@@ -687,7 +770,30 @@ describe("feed semantics of a row", () => {
         messages={[...four, mk("sys", alice, 1, { messageType: "SYSTEM", content: "plain system text" })]}
       />,
     );
-    expect(rowOf(1).getAttribute("aria-setsize")).toBe("4");
+    expect(rowOf(1).getAttribute("aria-setsize")).toBe("5");
+    expect(rowOf(5).getAttribute("aria-setsize")).toBe("5");
+  });
+
+  it("a system row counts in the position of every row, and carries its own", () => {
+    render(
+      <Harness
+        messages={[
+          mk("m1", alice, 60),
+          mk("sys", alice, 55, { messageType: "SYSTEM", content: "plain system text" }),
+          mk("m2", bob, 50),
+        ]}
+      />,
+    );
+
+    expect(rows().map((r) => r.getAttribute("aria-posinset"))).toEqual(["1", "2", "3"]);
+    expect(rowOf(2).getAttribute("data-message-row")).toBe("sys");
+    expect(screen.getByRole("article", { name: /^System message/ })).toBe(rowOf(2));
+    expect(
+      document.getElementById(rowOf(2).getAttribute("aria-describedby") as string)?.textContent,
+    ).toContain("plain system text");
+    // A system message has a sender, but the banner does not show one, so the
+    // system row must not be named after it.
+    expect(screen.getAllByRole("article", { name: /Alice/ })).not.toContain(rowOf(2));
   });
 
   it("the action wrapper is revealed while focus is anywhere in the row, on the header and on the grouped layout", () => {
