@@ -515,6 +515,11 @@ A restore needs all three files of one stamp: the attachment rows in the
 database point at `/uploads/...`, and without the uploads archive every
 attachment answers 404.
 
+The Teams channel mappings (`teams_channel_mappings`) are rows in the database,
+so the dump carries them. A restore of a dump taken before the table existed
+has no mappings: register each Teams channel again through
+`POST /api/teams/mappings` (see `docs/AZURE_APP_REGISTRATION.md`).
+
 Relay-driven deploys (`.relay.yml`) do not call `make backup` and do not run
 `scripts/backup.sh`: the relay container is `node:22-alpine` with busybox `sh`
 and no bash. Instead the first `pre_update` entry after the `.env` self-heal runs

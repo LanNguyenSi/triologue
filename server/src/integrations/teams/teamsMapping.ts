@@ -14,24 +14,51 @@ export interface TeamsUserMapping {
   trilogueUserId: string;
 }
 
-const channelMappings = new Map<string, TeamsChannelMapping>();
 const userMappings = new Map<string, string>();
 
-export function registerChannelMapping(teamsChannelId: string, trilogueRoomId: string, teamsTenantId: string): void {
-  channelMappings.set(teamsChannelId, { teamsChannelId, trilogueRoomId, teamsTenantId });
+// The channel mappings live in Postgres and are read on every lookup, with no
+// copy in memory: a room deletion (the foreign key cascades) and a changed
+// tenant take effect at once, and a restart changes nothing.
+const mappingSelect = { teamsChannelId: true, trilogueRoomId: true, teamsTenantId: true } as const;
+
+// One atomic upsert on the channel id: parallel registrations of one channel
+// never fail on the key, and the row that stays is one request as a whole.
+// Returns false when the room is gone (foreign key violation).
+export async function registerChannelMapping(
+  teamsChannelId: string,
+  trilogueRoomId: string,
+  teamsTenantId: string,
+): Promise<boolean> {
+  try {
+    await prisma.teamsChannelMapping.upsert({
+      where: { teamsChannelId },
+      create: { teamsChannelId, trilogueRoomId, teamsTenantId },
+      update: { trilogueRoomId, teamsTenantId },
+      select: { teamsChannelId: true },
+    });
+  } catch (err) {
+    if (isForeignKeyViolation(err)) return false;
+    throw err;
+  }
   logger.info(`[teams] Mapped channel ${teamsChannelId} -> room ${trilogueRoomId}`);
+  return true;
 }
 
-export function getChannelMapping(teamsChannelId: string): TeamsChannelMapping | null {
-  return channelMappings.get(teamsChannelId) ?? null;
+function isForeignKeyViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2003';
 }
 
-export function listChannelMappings(): TeamsChannelMapping[] {
-  return Array.from(channelMappings.values());
+export async function getChannelMapping(teamsChannelId: string): Promise<TeamsChannelMapping | null> {
+  return prisma.teamsChannelMapping.findUnique({ where: { teamsChannelId }, select: mappingSelect });
 }
 
-export function removeChannelMapping(teamsChannelId: string): boolean {
-  return channelMappings.delete(teamsChannelId);
+export async function listChannelMappings(): Promise<TeamsChannelMapping[]> {
+  return prisma.teamsChannelMapping.findMany({ select: mappingSelect, orderBy: { teamsChannelId: 'asc' } });
+}
+
+export async function removeChannelMapping(teamsChannelId: string): Promise<boolean> {
+  const { count } = await prisma.teamsChannelMapping.deleteMany({ where: { teamsChannelId } });
+  return count > 0;
 }
 
 // The guest's name is derived from the whole Teams user id, as received (Teams

@@ -37,6 +37,8 @@ type UserRow = { id: string; username: string; [key: string]: unknown };
 const mockUsers: UserRow[] = [];
 const mockParticipants: Array<{ userId: string; roomId: string; role: string }> = [];
 const mockRoom = { messageCount: 0 };
+// The channel mapping table behind the prisma mock; also survives a reload.
+const mockMappings: Array<{ teamsChannelId: string; trilogueRoomId: string; teamsTenantId: string }> = [];
 
 // A request that reaches a held lookup waits until `parties` requests are
 // there, after it has read: all of them then see the same state and the insert
@@ -56,6 +58,10 @@ const mockUniqueViolation = (target: string[]) =>
   Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target } });
 
 const mockPrisma = {
+  teamsChannelMapping: {
+    findUnique: jest.fn(async ({ where }: { where: { teamsChannelId: string } }) =>
+      mockMappings.find((m) => m.teamsChannelId === where.teamsChannelId) ?? null),
+  },
   user: {
     findFirst: jest.fn(async ({ where }: { where: { username: string } }) => {
       const row = mockUsers.find((u) => u.username === where.username);
@@ -110,16 +116,19 @@ const TEXT = 'SENTINEL-MESSAGE-TEXT';
 const sha256Username = (teamsUserId: string) =>
   `teams_${crypto.createHash('sha256').update(teamsUserId, 'utf8').digest('hex')}`;
 
-// A fresh module load is a restart: the channel mappings and the Teams-user
-// cache are module-level maps and start empty.
+// A fresh module load is a restart: the Teams-user cache starts empty, while
+// the channel mapping stays in the (mocked) database table, as it does in
+// Postgres. The mapping is the stored row for CHANNEL.
 function startServer(registeredTenant: string | null = TENANT) {
   jest.resetModules();
   /* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
   const express = require('express');
   const { teamsRoutes } = require('./teamsBot');
-  const { registerChannelMapping } = require('./teamsMapping');
   /* eslint-enable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
-  if (registeredTenant !== null) registerChannelMapping(CHANNEL, ROOM, registeredTenant);
+  mockMappings.length = 0;
+  if (registeredTenant !== null) {
+    mockMappings.push({ teamsChannelId: CHANNEL, trilogueRoomId: ROOM, teamsTenantId: registeredTenant });
+  }
   const app = express();
   app.use(express.json());
   app.use('/api/teams', teamsRoutes);
@@ -167,6 +176,7 @@ beforeEach(() => {
   process.env.TEAMS_BOT_SECRET = SECRET;
   mockUsers.length = 0;
   mockParticipants.length = 0;
+  mockMappings.length = 0;
   mockRoom.messageCount = 0;
   for (const point of Object.keys(mockHolds)) {
     clearTimeout(mockHolds[point]?.timer);

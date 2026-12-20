@@ -119,7 +119,7 @@ model Room {
   moduleRuns      PluginModuleRun[]
   moduleTaskSyncs PluginTaskSync[]
   agentMemoryEntries AgentMemoryEntry[] @relation("AgentMemoryRoom")
-
+  teamsChannelMappings TeamsChannelMapping[]
   @@map("rooms")
 }
 
@@ -787,4 +787,16 @@ model ApprovalRequest {
   @@index([status])
   @@index([createdAt])
   @@map("approval_request")
+}
+
+// A Teams channel routed into a Trilogue room. One row per channel (the channel
+// id is the key); the row goes with its room.
+model TeamsChannelMapping {
+  teamsChannelId String   @id
+  trilogueRoomId String
+  teamsTenantId  String
+  room           Room     @relation(fields: [trilogueRoomId], references: [id], onDelete: Cascade)
+
+  @@index([trilogueRoomId])
+  @@map("teams_channel_mappings")
 }
