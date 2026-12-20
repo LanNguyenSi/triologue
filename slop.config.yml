@@ -1,14 +1,19 @@
 # Read by .github/workflows/workflow-guard.yml (slop-detector `workflow-slop`
 # pack). The npm audit gates in audit.yml classify their own result, a form
 # the pack does not model. Each digest below registers one reviewed `run:`
-# block: any change to its statements turns the guard red until the new text
-# is reviewed and the new digest (printed by the finding) is entered here. A
-# digest covers the statements of its `run:` block only, not the `env:` or
-# the `if:` of the step.
+# block: a changed statement in a block that still counts as a gate turns the
+# guard red until the new text is reviewed and the new digest (printed by the
+# finding) is entered here. A digest covers the statements of its `run:` block
+# only, not the `env:` or the `if:` of the step.
+#
+# Not reported, so review it by hand: the pack asks for one recognised gate in
+# audit.yml. Removing one of the two gates below, or changing its npm audit
+# command so that it no longer counts as a gate, leaves the guard green.
 #
 # npm-audit-gate: the step "npm audit gate (high/critical fail)". It reads
 # the JSON report through scripts/audit-gate.mjs and enforces the threshold
-# from that report. The digest does not cover the script.
+# from that report. The digest does not cover the script or
+# .github/audit-allowlist.json.
 #
 # npm-audit-gate-runtime: the step "npm audit gate (moderate, runtime deps
 # fail)". It reads npm's printed text and takes npm's exit status 0 as clean
