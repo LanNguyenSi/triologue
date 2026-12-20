@@ -117,7 +117,7 @@ chmod +x "$FAKE_BIN/cat"
 # first on the PATH of such a run).
 NO_TIMEOUT_BIN="$WORKDIR/bin-no-timeout"
 mkdir -p "$NO_TIMEOUT_BIN"
-for tool in sh bash env date mkdir chmod find rm wc tr sed grep head tail tar cut sort stat awk ls dirname basename mktemp sleep touch cmp cat mv cp ln node perl id uname readlink tee xargs seq kill; do
+for tool in sh bash env date mkdir chmod find rm wc tr sed grep head tail tar gzip cut sort stat awk ls dirname basename mktemp sleep touch cmp cat mv cp ln node perl id uname readlink tee xargs seq kill; do
   tool_path="$(PATH="$REAL_PATH" command -v "$tool" 2>/dev/null || true)"
   case "$tool_path" in /*) ln -s "$tool_path" "$NO_TIMEOUT_BIN/$tool" ;; esac
 done
