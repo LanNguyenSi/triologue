@@ -298,7 +298,7 @@ key_verdicts() { # $1 = the output of a call
 key_ask() {
   local out rc=0
   if [ "${#key_bound[@]}" -gt 0 ]; then
-    echo "Key check: asking the running $API_SERVICE container which keys it uses (waiting at most $key_timeout s) ..."
+    echo "Key check: asking the running $API_SERVICE container which keys it uses (waiting at most $key_timeout s; Ctrl-C takes effect only after the wait) ..."
   else
     echo "Key check: asking the running $API_SERVICE container which keys it uses (this host has no timeout command, so there is no time limit) ..."
   fi

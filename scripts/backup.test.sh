@@ -87,12 +87,14 @@ echo "\$*" >> "\$FAKE_DOCKER_LOG"
 # blockfile (the scratch path next to the dump is a dangling symlink, so the
 # write to it fails, which stands for a full disk), hang (the call does not
 # answer: it ends after 4 s on its own, which it records in FAKE_HANG_DONE, so
-# only a time limit that stops it earlier leaves that file absent).
+# only a time limit that stops it earlier leaves that file absent), stuck (the
+# same for 12 s, and it ignores TERM, so only the KILL after the limit ends it).
 if [ "\$1" = exec ] && [ "\$2" = -i ] && [ "\$4" = node ]; then
   case "\${FAKE_KEYS_MODE:-ok}" in
     ok) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" exec node "\$@" ;;
     down) echo "Error response from daemon: container \$3 is not running" >&2; exit 1 ;;
     hang) trap 'trap - TERM; kill -TERM \$\$' TERM; sleep 4 >/dev/null 2>&1 & wait "\$!"; : > "\$FAKE_HANG_DONE"; exit 1 ;;
+    stuck) trap '' TERM; sleep 12 >/dev/null 2>&1 & wait "\$!"; : > "\$FAKE_HANG_DONE"; exit 1 ;;
     nodefail) cat > /dev/null; echo "key-fingerprint: failed" >&2; exit 1 ;;
     garbage) cat > /dev/null; echo "hello"; exit 0 ;;
     extra) shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" node "\$@"; echo "-- one more comment line"; exit 0 ;;
@@ -1418,7 +1420,7 @@ ROWS
     case "$mode" in
       cutcopy) extra=FAKE_CAT_CUT=1; kmode=ok ;;
       mvfail) extra=FAKE_MV_FAIL=1; kmode=ok ;;
-      hang) extra=KEY_FINGERPRINT_TIMEOUT=1 ;;
+      hang | stuck) extra=KEY_FINGERPRINT_TIMEOUT=1 ;;
       notimeout) RUN_PATH="$FAKE_BIN:$NO_TIMEOUT_BIN"; kmode=ok ;;
     esac
     rm -f "$FAKE_HANG_DONE"
@@ -1449,7 +1451,8 @@ badform2|gave an unexpected answer
 blockfile|cannot write the extended copy
 cutcopy|the extended copy failed the completion check
 mvfail|cannot replace the dump with the extended copy
-hang|docker exec into triologue-api did not answer within 1 s, exit
+hang|docker exec into triologue-api was killed or did not answer within 1 s, exit
+stuck|docker exec into triologue-api was killed or did not answer within 1 s, exit 137
 notimeout|there is no timeout command on this host
 ROWS
   if [ "$ok" -eq 1 ]; then

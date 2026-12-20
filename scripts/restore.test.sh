@@ -75,7 +75,8 @@ print_marker() {
 # ok, garbage (exit 0 with an unexpected answer), fail (exit 1), verdictfail (the
 # right answer, then exit 1), hang (does not answer: it ends after 4 s on its
 # own, which it records in FAKE_HANG_DONE, so only a time limit that stops it
-# earlier leaves that file absent). FAKE_RUN_MODE does the same for the one-off
+# earlier leaves that file absent), stuck (the same for 12 s, and it ignores
+# TERM, so only the KILL after the limit ends it). FAKE_RUN_MODE does the same for the one-off
 # container.
 case "$*" in
   *" - check "*)
@@ -88,6 +89,7 @@ case "$*" in
       garbage) cat > /dev/null; echo "Container api-run-1 Created"; echo "ENCRYPTION_KEY match (a log line, not an answer)"; echo "hello"; exit 0 ;;
       fail) cat > /dev/null; echo "key-fingerprint: failed" >&2; exit 1 ;;
       hang) trap 'exit 1' TERM; sleep 4 >/dev/null 2>&1 & wait "$!"; : > "$FAKE_HANG_DONE"; exit 1 ;;
+      stuck) trap '' TERM; sleep 12 >/dev/null 2>&1 & wait "$!"; : > "$FAKE_HANG_DONE"; exit 1 ;;
       verdictfail)
         while [ "$1" != - ]; do shift; done
         ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@"
@@ -853,7 +855,7 @@ while IFS='|' read -r d_enc d_int a_enc a_int e_enc e_int; do
     mismatch* | notset* | *" mismatch" | *" notset") grep -q 'recreate the api service (docker compose up -d api; a plain restart keeps the old environment)' "$WORKDIR/out.txt" || ok=0 ;;
   esac
   ! grep -q 'one-off\|compare the dump with .env' "$WORKDIR/out.txt" || ok=0
-  [ "$(grep -n '^Key check: asking the running api container which keys it uses (waiting at most 30 s) \.\.\.$' "$WORKDIR/out.txt" | cut -d: -f1)" -lt "$(grep -n 'Restoring from' "$WORKDIR/out.txt" | head -1 | cut -d: -f1)" ] || ok=0
+  [ "$(grep -n '^Key check: asking the running api container which keys it uses (waiting at most 30 s; Ctrl-C takes effect only after the wait) \.\.\.$' "$WORKDIR/out.txt" | cut -d: -f1)" -lt "$(grep -n 'Restoring from' "$WORKDIR/out.txt" | head -1 | cut -d: -f1)" ] || ok=0
   case "$e_enc" in
     mismatch | notset) grep -q 'user and project secrets' "$WORKDIR/out.txt" || ok=0 ;;
   esac
@@ -922,7 +924,7 @@ while IFS='|' read -r api_up key_mode run_mode want; do
   FAKE_ENCRYPTION_KEY="$KEY_A"; FAKE_INTEGRATION_KEY="$KEY_B"; export FAKE_ENCRYPTION_KEY FAKE_INTEGRATION_KEY
   FAKE_API_UP=$api_up; FAKE_KEY_MODE=$key_mode; FAKE_RUN_MODE=$run_mode; export FAKE_API_UP FAKE_KEY_MODE FAKE_RUN_MODE
   # A call that does not answer is stopped by a short limit, not waited for.
-  if [ "$key_mode" = hang ]; then KEY_FINGERPRINT_TIMEOUT=1; export KEY_FINGERPRINT_TIMEOUT; fi
+  if [ "$key_mode" = hang ] || [ "$key_mode" = stuck ]; then KEY_FINGERPRINT_TIMEOUT=1; export KEY_FINGERPRINT_TIMEOUT; fi
   rc=0
   answer y || rc=$?
   ok=1
@@ -957,6 +959,7 @@ done <<ROWS
 1|fail|fail|notchecked
 1|garbage|garbage|notchecked
 1|hang|ok|match
+1|stuck|ok|match
 1|verdictfail|ok|match
 0|ok|verdictfail|notchecked
 ROWS
@@ -1011,7 +1014,7 @@ for limit in abc 0 1x 007 -5 ''; do
   KEY_FINGERPRINT_TIMEOUT="$limit"; export KEY_FINGERPRINT_TIMEOUT
   rc=0
   answer y || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q '^Key check: asking the running api container which keys it uses (waiting at most 30 s) \.\.\.$' "$WORKDIR/out.txt" \
+  if [ "$rc" -eq 0 ] && grep -q '^Key check: asking the running api container which keys it uses (waiting at most 30 s; Ctrl-C takes effect only after the wait) \.\.\.$' "$WORKDIR/out.txt" \
     && [ "$(norm_log | sed -n 1p | cut -c1-33)" = 'compose exec -T api node - check ' ] && [ "$(norm_log | sed -n '2,$p')" = "$EXPECTED_OK_LOG" ] \
     && grep -Eq "$(key_line_re ENCRYPTION_KEY match)" "$WORKDIR/out.txt"; then
     pass "time limit '$limit' is ignored: the default 30 s applies, the running api container answers"

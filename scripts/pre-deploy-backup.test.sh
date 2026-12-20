@@ -51,7 +51,8 @@ valid_dump_body() {
 # blockfile (the scratch path next to the dump is a dangling symlink, so the
 # write to it fails, which stands for a full disk), hang (the call does not
 # answer: it ends after 4 s on its own, which it records in FAKE_HANG_DONE, so
-# only a time limit that stops it earlier leaves that file absent).
+# only a time limit that stops it earlier leaves that file absent), stuck (the
+# same for 12 s, and it ignores TERM, so only the KILL after the limit ends it).
 cat > "$FAKE_BIN/docker" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
@@ -60,6 +61,7 @@ if [ "$1" = exec ] && [ "$2" = -i ] && [ "$4" = node ]; then
     ok) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" exec node "$@" ;;
     down) echo "Error response from daemon: container $3 is not running" >&2; exit 1 ;;
     hang) trap 'trap - TERM; kill -TERM $$' TERM; sleep 4 >/dev/null 2>&1 & wait "$!"; : > "$FAKE_HANG_DONE"; exit 1 ;;
+    stuck) trap '' TERM; sleep 12 >/dev/null 2>&1 & wait "$!"; : > "$FAKE_HANG_DONE"; exit 1 ;;
     nodefail) cat > /dev/null; echo "key-fingerprint: failed" >&2; exit 1 ;;
     garbage) cat > /dev/null; echo "hello"; exit 0 ;;
     extra) shift 4; ENCRYPTION_KEY="${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="${FAKE_INTEGRATION_KEY-}" node "$@"; echo "-- one more comment line"; exit 0 ;;
@@ -528,7 +530,7 @@ while IFS='|' read -r mode reason; do
   case "$mode" in
     # A call that does not answer is stopped by a short limit; a host without
     # a timeout command makes no docker call for the fingerprint at all.
-    hang) (KEY_FINGERPRINT_TIMEOUT=1; export KEY_FINGERPRINT_TIMEOUT; run_sut) || rc=$? ;;
+    hang | stuck) (KEY_FINGERPRINT_TIMEOUT=1; export KEY_FINGERPRINT_TIMEOUT; run_sut) || rc=$? ;;
     notimeout) FAKE_KEYS_MODE=ok; export FAKE_KEYS_MODE; (PATH="$FAKE_BIN:$NO_TIMEOUT_BIN"; export PATH; run_sut) || rc=$? ;;
     *) run_sut || rc=$? ;;
   esac
@@ -551,7 +553,8 @@ dupint|gave an unexpected answer
 badform1|gave an unexpected answer
 badform2|gave an unexpected answer
 blockfile|cannot write the extended copy
-hang|docker exec into triologue-api did not answer within 1 s, exit
+hang|docker exec into triologue-api was killed or did not answer within 1 s, exit
+stuck|docker exec into triologue-api was killed or did not answer within 1 s, exit 137
 notimeout|there is no timeout command on this host
 ROWS
 FAKE_KEYS_MODE=ok; export FAKE_KEYS_MODE

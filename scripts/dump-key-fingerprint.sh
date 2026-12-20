@@ -58,7 +58,7 @@ dump_append_key_fingerprint() {
   if [ "$_dkf_rc" -ne 0 ]; then
     case "$_dkf_rc" in
       124 | 137 | 143)
-        echo "$_dkf_what (docker exec into $_dkf_api did not answer within $_dkf_limit s, exit $_dkf_rc); $_dkf_tail" >&2 ;;
+        echo "$_dkf_what (docker exec into $_dkf_api was killed or did not answer within $_dkf_limit s, exit $_dkf_rc); $_dkf_tail" >&2 ;;
       *)
         echo "$_dkf_what (docker exec into $_dkf_api failed with exit $_dkf_rc: the api container is not running, or node failed there); $_dkf_tail" >&2 ;;
     esac

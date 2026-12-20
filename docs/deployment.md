@@ -581,8 +581,9 @@ the dump` and why, and a restore of that dump reports its keys as not checked.
 `api_data` archive and keeps the dump. `pre-deploy-backup.sh` still exits 0, so
 a deploy that repairs a broken `api` is not stopped by it. The one docker call
 runs under `timeout -k 5 30` (30 seconds, `KEY_FINGERPRINT_TIMEOUT` changes it),
-so an `api` container that does not answer holds either script for about 35
-seconds at most, and a call that runs out of time counts as a failure like any
+so an `api` container that does not answer holds either script at this call for
+about 35 seconds at most (the `api_data` archive of `backup.sh`, written after
+the dump, has no limit), and a call that runs out of time counts as a failure like any
 other: the valid dump is published without lines, and the output says the call
 did not answer in time. On a host without a `timeout` command the fingerprint is
 skipped, with a line that says so, rather than called without a limit.
@@ -755,7 +756,7 @@ compares the fingerprints at the end of the dump with the keys of the running
 | Line | Meaning | What to do |
 | --- | --- | --- |
 | `Key check <VAR>: matches the key of this installation.` | the key is the one the dump was taken with | nothing |
-| `Key check <VAR>: not set in the dump and not set here.` | the dump was taken without this key and the installation has none either | nothing to compare, nothing to lose |
+| `Key check <VAR>: not set in the dump and not set here.` | the dump was taken without this key and the installation has none either | nothing to compare; values stored earlier with a key that was lost stay unreadable |
 | `Key check <VAR>: DOES NOT MATCH ...` | another key now: after the restore the data the variable protects (named in the line) cannot be read | cancel, put the key the dump was taken with into `.env` and recreate the `api`, or restore knowing the loss |
 | `Key check <VAR>: the dump was taken with a key, but <VAR> is not set in this installation ...` | the dump has a key, this installation has none | same as above |
 | `Key check <VAR>: not checked (...)` | nothing could be compared. The line says why: the dump has no valid line for it, neither the `api` nor a one-off container answered, or the dump was taken without this key while the installation has one now (stored values could not be checked) | the restore is not blocked, a wrong key will not be noticed |
@@ -771,7 +772,7 @@ The key of the running `api` container is the one compared, so a key changed in
 `.env` counts only after the container is recreated (`docker compose up -d api`;
 a plain `restart` or `start` keeps the old environment). The check prints a line
 before it asks (`Key check: asking the running api container ...`) and waits at
-most 30 seconds for the container (`KEY_FINGERPRINT_TIMEOUT` changes the limit;
+most 30 seconds for the container; Ctrl-C takes effect only after that wait (`KEY_FINGERPRINT_TIMEOUT` changes the limit;
 on a host without a `timeout` command it waits without one, and the line says
 so). When the `api` does not answer, because it is not running or not in time,
 the check starts a one-off `api` container without its dependencies
