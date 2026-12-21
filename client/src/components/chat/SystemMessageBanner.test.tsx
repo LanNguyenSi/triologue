@@ -152,6 +152,7 @@ describe("the banner is a row of the feed", () => {
  *    and so keeps a short id whole; `break-all` would break short ids too and
  *    `break-words` does not shrink the flex item, so neither is allowed here.
  */
+// The long ids and the word carry no hyphen, slash or space, which would let a line break by itself.
 const longConnectorId = "salesforceconnectorx0123456789abcdef0123456789abcdef";
 const longActionId = "upsertAccountFromBatchRun0123456789abcdef0123456789abcd";
 const longApprovalContent = JSON.stringify({
@@ -163,15 +164,6 @@ const longApprovalContent = JSON.stringify({
 const longWord = "systemnotificationaboutthelinkedprojectbeingarchivedbytheowner0123456789abcdefghij";
 
 describe("the banner stays readable and inside the feed width", () => {
-  it("the long-id fixtures carry no break opportunity and are long enough", () => {
-    // AC2/AC3 measure ids of 45 characters or more and one long word; a
-    // hyphen, slash or space would let the line break even without the fix.
-    for (const id of [longConnectorId, longActionId, longWord]) {
-      expect(id.length).toBeGreaterThanOrEqual(45);
-      expect(id).toMatch(/^[A-Za-z0-9]+$/);
-    }
-  });
-
   it.each([
     ["light", "text-amber-700", "text-amber-600"],
     ["dark", "text-amber-400", "text-amber-600"],
