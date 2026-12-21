@@ -138,3 +138,62 @@ describe("the banner is a row of the feed", () => {
     expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 });
+
+/**
+ * Readability and overflow of the banner (class contract, same kind of pin as
+ * mobileTouchTargets.test.tsx: jsdom has no layout engine and no Tailwind, so
+ * the rows pin the classes the compiled CSS turns into behaviour, and a browser
+ * measures the rendering at 390 px and the contrast).
+ *  - the risk level needs the darker amber in the light theme (amber-600 is
+ *    3.07:1 on the banner's amber-50, amber-700 is 4.84:1); the dark theme
+ *    keeps its amber-400;
+ *  - long ids and one long word wrap inside the row with `wrap-anywhere`
+ *    (`overflow-wrap: anywhere`), which breaks only when a word does not fit
+ *    and so keeps a short id whole; `break-all` would break short ids too and
+ *    `break-words` does not shrink the flex item, so neither is allowed here.
+ */
+// The long ids and the word carry no hyphen, slash or space, which would let a line break by itself.
+const longConnectorId = "salesforceconnectorx0123456789abcdef0123456789abcdef";
+const longActionId = "upsertAccountFromBatchRun0123456789abcdef0123456789abcd";
+const longApprovalContent = JSON.stringify({
+  type: "approval_request",
+  connectorId: longConnectorId,
+  actionId: longActionId,
+  riskLevel: "high",
+});
+const longWord = "systemnotificationaboutthelinkedprojectbeingarchivedbytheowner0123456789abcdefghij";
+
+describe("the banner stays readable and inside the feed width", () => {
+  it.each([
+    ["light", "text-amber-700", "text-amber-600"],
+    ["dark", "text-amber-400", "text-amber-600"],
+  ])("%s theme: the risk level reads %s and never %s", (theme, wanted, forbidden) => {
+    localStorage.setItem("triologue_theme", theme);
+    localStorage.setItem("triologue_language", "en");
+    const { container } = renderBanner(approvalContent);
+    const risk = Array.from(container.querySelectorAll("span")).find(
+      (s) => s.textContent === "(high risk)",
+    ) as HTMLElement;
+    expect(risk.className).toContain(wanted);
+    expect(risk.className).not.toContain(forbidden);
+  });
+
+  it.each([
+    ["approval_request ids", longApprovalContent, `${longConnectorId}/${longActionId}`],
+    ["plain text with one long word", longWord, longWord],
+  ])("%s: the text span wraps anywhere and never with break-all", (_name, content, text) => {
+    const { container } = renderBanner(content);
+    const span = screen.getByText(text) as HTMLElement;
+    expect(span.className).toContain("wrap-anywhere");
+    expect(span.className).not.toContain("break-all");
+    expect(container.textContent).toContain(text);
+  });
+
+  it("keeps the approvals link visible and its size next to a long id", () => {
+    localStorage.setItem("triologue_language", "en");
+    renderBanner(longApprovalContent);
+    const link = screen.getByRole("link", { name: /Approvals/ });
+    expect(link.className).toContain("shrink-0");
+    expect(link.className).toContain("text-xs");
+  });
+});

@@ -92,8 +92,8 @@ export const SystemMessageBanner: React.FC<{
           <BellIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span className="flex-1" id={contentId}>
             {t('approvals.banner.waiting')}:{' '}
-            <span className="font-mono text-xs">{approval.connectorId}/{approval.actionId}</span>
-            {approval.riskLevel && <span className={`ml-1 text-xs ${isDark ? 'text-amber-400' : 'text-amber-600'}`}>({approval.riskLevel} {t('approvals.risk')})</span>}
+            <span className="font-mono text-xs wrap-anywhere">{approval.connectorId}/{approval.actionId}</span>
+            {approval.riskLevel && <span className={`ml-1 text-xs ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>({approval.riskLevel} {t('approvals.risk')})</span>}
           </span>
           <a
             href="/approvals"
@@ -107,7 +107,11 @@ export const SystemMessageBanner: React.FC<{
       ) : (
         <>
           <BellIcon className="inline-block w-3.5 h-3.5 align-text-bottom mr-1" aria-hidden="true" />
-          <span id={contentId}>{message.content}</span>
+          {/* wrap-anywhere: one long word must wrap inside the row instead of
+              widening the feed (the approval variant wraps its id span the
+              same way). `anywhere`, not `break-all`, breaks only when a word
+              does not fit, so a short id stays whole when there is room. */}
+          <span id={contentId} className="wrap-anywhere">{message.content}</span>
         </>
       )}
     </div>
