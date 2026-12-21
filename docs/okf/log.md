@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-21T13:46:17Z, re-stamp of `self-delete-data-retention.md` after the room picker placeholder in `SettingsPage.tsx` changed; no claim about data retention is touched.
 - 2026-12-20T11:07:53Z, re-stamp of `approvals-lifecycle.md` after a system message became an article of the chat feed (`client/src/components/chat/SystemMessageBanner.tsx`); the cited link to `/approvals` moved to lines 98 to 105, and the banner still carries no input.
 - 2026-12-20T09:51:51Z, re-stamp of `bootstrap-seed-and-default-identities.md` after jest 29 became jest 30 in `server/package.json` and one override left it. Re-read against the file: `db:seed` is still line 16 and runs the same script, and `ts-node` is still a devDependency. No claim changed.
 - 2026-12-20T08:53:51Z, Re-verified secrets-and-encryption-keys and self-delete-data-retention after the key fingerprint in the dumps and the key check at restore.
