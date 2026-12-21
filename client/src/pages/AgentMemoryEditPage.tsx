@@ -85,7 +85,7 @@ export const AgentMemoryEditPage: React.FC = () => {
       return (
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label id="memory-edit-severity-label" htmlFor="memory-edit-severity" className={labelCls}>{t("memory.fields.severity")} <span className={isDark ? "text-red-400" : "text-red-600"}>*</span></label>
+            <label id="memory-edit-severity-label" htmlFor="memory-edit-severity" className={labelCls}>{t("memory.fields.severity")} <span aria-hidden="true" className={isDark ? "text-red-400" : "text-red-600"}>*</span>{" "}<span className="sr-only normal-case">{t("common.required")}</span></label>
             <Select 
               id="memory-edit-severity"
               labelledBy="memory-edit-severity-label"
