@@ -966,7 +966,7 @@ export const SettingsPage: React.FC = () => {
               labelledBy="settings-agent-room-label"
               value={agentRoomId} 
               onChange={(value) => setAgentRoomId(value)}
-              placeholder={t("settings.addToRoom")}
+              placeholder={t("settings.addToRoomPlaceholder")}
               options={rooms
                 // The server adds an agent to a room only for an OWNER or ADMIN
                 // of that room (or a system admin), so only those rooms are offered.

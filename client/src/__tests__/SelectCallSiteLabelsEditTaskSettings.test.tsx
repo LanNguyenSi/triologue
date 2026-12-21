@@ -159,12 +159,19 @@ describe("Settings agent-creation Selects keep their value in the accessible nam
 
   it("add-to-room shows label plus placeholder with nothing chosen", async () => {
     await openAgents();
-    await expectSelectNamed("settings.addToRoom settings.addToRoom", "settings.addToRoom");
+    // The placeholder is not the label again: with nothing chosen the name
+    // would otherwise say "Add to room (optional)" twice.
+    await expectSelectNamed(
+      "settings.addToRoom settings.addToRoomPlaceholder",
+      "settings.addToRoom",
+    );
   });
 
   it("add-to-room is named label plus the chosen room", async () => {
     await openAgents();
-    fireEvent.click(await screen.findByRole("button", { name: "settings.addToRoom settings.addToRoom" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "settings.addToRoom settings.addToRoomPlaceholder" }),
+    );
     fireEvent.click(await screen.findByRole("option", { name: "Owned room" }));
     await expectSelectNamed("settings.addToRoom Owned room", "settings.addToRoom");
   });

@@ -60,7 +60,7 @@ export const AgentMemoryCreatePage: React.FC = () => {
       return (
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label id="memory-create-severity-label" htmlFor="memory-create-severity" className={labelCls}>{t("memory.fields.severity")} <span className={isDark ? "text-red-400" : "text-red-600"}>*</span></label>
+            <label id="memory-create-severity-label" htmlFor="memory-create-severity" className={labelCls}>{t("memory.fields.severity")} <span aria-hidden="true" className={isDark ? "text-red-400" : "text-red-600"}>*</span>{" "}<span className="sr-only normal-case">{t("common.required")}</span></label>
             <Select 
               id="memory-create-severity"
               labelledBy="memory-create-severity-label"
@@ -271,7 +271,13 @@ export const AgentMemoryCreatePage: React.FC = () => {
             <div>
               <label id="memory-create-project-label" htmlFor="memory-create-project" className={labelCls}>
                 {t("memory.create.project")}
-                {createScope === "PROJECT" && <span className={isDark ? "text-red-400" : "text-red-600"}> *</span>}
+                {createScope === "PROJECT" && (
+                  <>
+                    <span aria-hidden="true" className={isDark ? "text-red-400" : "text-red-600"}> *</span>
+                    {" "}
+                    <span className="sr-only normal-case">{t("common.required")}</span>
+                  </>
+                )}
               </label>
               <Select
                 id="memory-create-project"
@@ -279,7 +285,7 @@ export const AgentMemoryCreatePage: React.FC = () => {
                 value={createProjectId}
                 onChange={(value) => setCreateProjectId(value)}
                 disabled={createScope !== "PROJECT"}
-                placeholder={t("memory.filter.projectPlaceholder")}
+                placeholder={t("memory.create.projectPlaceholder")}
                 options={projects.map((project) => ({
                   value: project.id,
                   label: project.name,
