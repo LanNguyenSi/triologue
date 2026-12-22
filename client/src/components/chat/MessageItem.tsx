@@ -242,7 +242,7 @@ export const MessageItem: React.FC<{
 
           {/* Pinned indicator */}
           {message.isPinned && (
-            <div className={`flex items-center gap-1.5 mb-1 text-xs ${theme === "dark" ? "text-amber-400/70" : "text-amber-600/70"}`}>
+            <div className={`flex items-center gap-1.5 mb-1 text-xs ${theme === "dark" ? "text-amber-400/70" : "text-amber-700"}`}>
               <MapPinIcon className="w-3 h-3" />
               <span>
                 {t("chat.pinnedBy").replace("{name}", message.pinnedBy?.displayName || message.pinnedBy?.username || "")}
