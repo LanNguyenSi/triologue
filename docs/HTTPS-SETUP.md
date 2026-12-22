@@ -61,8 +61,22 @@ The `docker-compose.yml` ships these labels on the `frontend` service (router na
 ```
 
 If you already run a Traefik instance on the same Docker host with a
-`letsencrypt` resolver and a `traefik` external network, just change
-the `Host(...)` rule to your own domain in `docker-compose.yml`.
+`letsencrypt` resolver and a `traefik` external network, put the
+`Host(...)` rule for your own domain in a `docker-compose.override.yml`
+next to `docker-compose.yml`, with only that one label:
+
+```yaml
+# docker-compose.override.yml
+services:
+  frontend:
+    labels:
+      - "traefik.http.routers.triologue.rule=Host(`your.domain`) || Host(`www.your.domain`)"
+```
+
+Compose merges labels by name, so only this one label changes; the
+others stay as `docker-compose.yml` has them. The file does not take
+effect for every way of starting the stack, see
+[Reading `docker-compose.override.yml`](#reading-docker-composeoverrideyml).
 
 If you don't yet have Traefik on the host, install it first (one-time):
 
@@ -103,6 +117,26 @@ Proxy hops: 2 (Traefik, then the frontend nginx, which proxies `/api` and
 `/socket.io` to the api). This is the `docker-compose.yml` default, so
 `TRUST_PROXY_HOPS` needs no entry in `.env`.
 
+### Reading `docker-compose.override.yml`
+
+Option A and [Publishing host ports](#publishing-host-ports-options-b--c--d-only)
+use the same file; put both parts into it if you need both.
+
+- `docker compose` reads it without `-f`, so `make deploy` and
+  `make update` apply it too.
+- Git ignores it, so your domain never lands in a commit and `git pull`
+  never touches it.
+- A start with `-f docker-compose.yml` does **not** read it and does not
+  say so. A deploy through `.relay.yml` starts the stack this way: on such
+  a host the router keeps the domain of the tracked file
+  (`opentriologue.ai`) and your own domain does not take effect.
+- Check the rule before you start (without the filter the command also
+  prints the secrets of your `.env`):
+
+  ```bash
+  docker compose config | grep routers.triologue.rule
+  ```
+
 ## Publishing host ports (Options B / C / D only)
 
 The bundled `docker-compose.yml` does NOT publish the frontend
@@ -110,7 +144,8 @@ container on a host port; the `frontend` service has no `ports:`
 mapping, see the `# No port mapping - Traefik handles SSL termination`
 comment. Options B, C, and D below proxy to
 `localhost:4000`, so they need that host port to exist. Add a compose
-override on the host you deploy to:
+override on the host you deploy to (when it is read: [Reading
+`docker-compose.override.yml`](#reading-docker-composeoverrideyml)):
 
 ```yaml
 # docker-compose.override.yml
