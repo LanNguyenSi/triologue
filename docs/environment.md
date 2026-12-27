@@ -33,23 +33,10 @@ The variables operators actually need to set:
 | `LOG_LEVEL` | no | `info` | Server log level |
 | `TRIOLOGUE_ENABLED_CONNECTORS` | no | (unset: all) | Comma-separated connector ids to enable |
 | `TRIOLOGUE_ENABLED_PLUGINS` / `TRIOLOGUE_DISABLED_PLUGINS` | no | (unset) | Plugin allow and deny lists, see [Plugin architecture](PLUGIN_ARCHITECTURE.md) |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `ADMIN_USERNAME`: every start; `ADMIN_PASSWORD`: first start | neither has a fallback | Login of the admin user the seed creates, see [Deployment, First start](deployment.md#first-start). An unset, empty or whitespace-only `ADMIN_USERNAME` makes the seed exit with an error before it reads or writes anything, on every start, whether or not an admin exists; `make dev` and `make dev-full` set a missing or blank one to `dev-admin`. When the admin user does not exist yet, the seed exits with an error, before it writes anything, if `ADMIN_PASSWORD` is unset, blank, still the example value from `.env.example` (surrounding whitespace ignored) or shorter than 12 characters. When the admin already exists the start continues: a set but weak value logs one warning, an unset value is silent, and the password is never applied. The admin exists when the user named `ADMIN_USERNAME` exists; if that name is changed or the user is deleted, the next start is the first-start case again, so keep a strong value set. No message contains the value. Read only by the seed, [not passed to the server](#seed-only-variables) |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `ADMIN_USERNAME`: every start; `ADMIN_PASSWORD`: first start | neither has a fallback | Login of the admin user the seed creates, see [Deployment, First start](deployment.md#first-start). An unset, empty or whitespace-only `ADMIN_USERNAME` makes the seed exit with an error before it reads or writes anything, on every start, whether or not an admin exists; `make dev` and `make dev-full` set a missing or blank one to `dev-admin`. When the admin user does not exist yet, the seed exits with an error, before it writes anything, if `ADMIN_PASSWORD` is unset, blank, still the example value from `.env.example` (surrounding whitespace ignored) or shorter than 12 characters. When the admin already exists the start continues: a set but weak value logs one warning, an unset value is silent, and the password is never applied. The admin exists when the user named `ADMIN_USERNAME` exists; if that name is changed or the user is deleted, the next start is the first-start case again, so a strong value has to be set again before either happens. No message contains the value. Read only by the seed, [not passed to the server](#seed-only-variables) |
 | `ADMIN_DISPLAY_NAME` | no | the admin's username | Display name of that admin user. A set value is used trimmed; unset, empty or whitespace-only gives the admin's own login name, so there is no built-in display name. Read only by the seed, [not passed to the server](#seed-only-variables) |
 | `ICE_WEBHOOK_URL` / `LAVA_WEBHOOK_URL` | no | `http://localhost:3334/webhook` / `http://localhost:3335/webhook` | Webhook URLs of the sample agents `ice` and `lava`. Read only by the seed, and only when it creates the agent (or its missing token); changing the variable later does not touch an existing agent, edit its webhook in the admin UI instead. [Not passed to the server](#seed-only-variables) |
 | `AGENT_TASKS_MCP_TOKEN` / `AGENT_TASKS_MCP_URL` | no | (unset) / `https://agent-tasks.opentriologue.ai/api/mcp` | With the token set, the seed registers an `agent-tasks` MCP connection to the URL. Read only by the seed, [not passed to the server](#seed-only-variables) |
-
-## Seed-only variables
-
-The api container's entrypoint runs the seed and then removes `ADMIN_USERNAME`,
-`ADMIN_PASSWORD`, `ADMIN_DISPLAY_NAME`, `ICE_WEBHOOK_URL`, `LAVA_WEBHOOK_URL`,
-`AGENT_TASKS_MCP_TOKEN` and `AGENT_TASKS_MCP_URL` from the environment before
-it starts the server, so the server process and the programs it runs do not get
-them.
-
-This does not remove them from the container. The container's own environment
-still holds them: `docker inspect` shows them, the init process (process 1)
-keeps them, and a `docker exec` into the container gets them. Anyone who can
-reach the Docker daemon can read them.
 
 `SENTRY_DSN`, `INTEGRATION_ENCRYPTION_KEY`, and the Microsoft / Atlassian
 connector keys ship as placeholders in both `.env.example` files; fill them
@@ -71,6 +58,42 @@ and setting them had no effect). These values are fixed in code:
   (`server/src/routes/upload.ts`, `server/src/lib/uploadDir.ts`)
 
 Of the logging settings only `LOG_LEVEL` (default `info`) is read.
+
+## Seed-only variables
+
+The api container's entrypoint runs the seed and then removes `ADMIN_USERNAME`,
+`ADMIN_PASSWORD`, `ADMIN_DISPLAY_NAME`, `ICE_WEBHOOK_URL`, `LAVA_WEBHOOK_URL`,
+`AGENT_TASKS_MCP_TOKEN` and `AGENT_TASKS_MCP_URL` from the environment before
+it starts the server.
+
+What this gains: the values are not in the environment of the server process
+and of the programs it starts, so nothing that prints or passes on that
+environment carries them.
+
+What it does not gain: protection against code that runs in the container. The
+container's own environment still holds the values. The init process (process 1)
+keeps them, and every process of the same user, the server and its children
+included, can read them from `/proc/1/environ`. `docker inspect` shows them to
+anyone who can reach the Docker daemon, and a `docker exec` into the container
+gets them.
+
+To take a value out of the container as well, remove it from `.env` after the
+first successful start and recreate the container (`docker compose up -d`; a
+restart keeps the old environment). The seed allows this for:
+
+- `ADMIN_PASSWORD`: needed only while no user named `ADMIN_USERNAME` exists. Set
+  a strong value again before you change `ADMIN_USERNAME`, or when that user is
+  deleted or the database is new; otherwise the start fails.
+- `ADMIN_DISPLAY_NAME`: used only when the seed creates the admin; a later
+  creation without it uses the username.
+- `ICE_WEBHOOK_URL` / `LAVA_WEBHOOK_URL`: used only when the seed creates the
+  agent or its missing token; without them it then writes the localhost default.
+- `AGENT_TASKS_MCP_TOKEN` and `AGENT_TASKS_MCP_URL`, both together: without the
+  token the seed leaves the stored connection, token included, as it is. With the
+  token still set and the URL removed, the seed overwrites the stored URL with
+  the default. A new token has to be in `.env` for one start.
+
+`ADMIN_USERNAME` stays: every start needs it.
 
 ## Client build variables
 

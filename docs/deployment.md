@@ -330,7 +330,7 @@ admin. "The admin exists" means the user named `ADMIN_USERNAME` exists: if you
 change `ADMIN_USERNAME`, or that user is deleted (the admin has no exemption
 from `DELETE /api/auth/me`), the next start creates the admin again and refuses an
 unset or weak `ADMIN_PASSWORD` as on a fresh database, so keep a strong value
-set in `.env`. The server also logs one warning at startup, without
+in `.env` or set one again before either happens. The server also logs one warning at startup, without
 the value, while the database password in `DATABASE_URL` or `POSTGRES_PASSWORD`
 is still an example value from `.env.example` or `server/.env.example`; it does
 not refuse to start. On every start it sets the admin flag

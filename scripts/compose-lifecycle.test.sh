@@ -442,9 +442,11 @@ fi
 # env_reads <mode>: the environment variable names the sources read, one per
 # line. "seed": server/prisma/seed.ts and the declarations it imports from
 # ../src (with everything they reference in the same file). "server": all other
-# code under server/src (tests excluded). Exits 1 on a read it cannot name.
+# code under server/src (tests excluded). Exits 1 on a read it cannot name, and
+# on an alias or destructuring of the environment that it cannot follow.
+# ENV_READS_ROOT is the server directory to read.
 env_reads() {
-  (cd "$ROOT/server" && node - "$1" <<'NODE'
+  (cd "${ENV_READS_ROOT:-$ROOT/server}" && node - "$1" <<'NODE'
 const fs = require("fs");
 const path = require("path");
 const mode = process.argv[2];
@@ -488,7 +490,56 @@ for (const [file, names] of wanted) {
   seedParts.push(...taken.get(file));
 }
 
+// Functions that take the environment in a parameter named env: reads inside
+// them are found by that name.
+const takesEnv = new Set();
+function collect(text) {
+  const decl = /(?:\bfunction\s+(\w+)|\b(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?)\s*(?:<[^>()]*>)?\(([^)]*)\)/g;
+  for (const m of text.matchAll(decl)) {
+    if (/(?:^|,)\s*env\??\s*:/.test(m[3])) takesEnv.add(m[1] || m[2]);
+  }
+}
+
+// The name of the function whose argument list is open at the end of `before`.
+function callee(before) {
+  let depth = 0;
+  for (let i = before.length - 1; i >= 0; i--) {
+    if (")]}".includes(before[i])) depth++;
+    else if ("([{".includes(before[i])) {
+      if (depth === 0) return before[i] === "(" ? (/(\w+)\s*$/.exec(before.slice(0, i)) || [])[1] : undefined;
+      depth--;
+    }
+  }
+}
+
+// Every use of the environment object has to be one the name scan can follow: a
+// property read, the value of something named env, or an argument of a function
+// in takesEnv. Anything else (another name, destructuring, a copy) fails.
+function followable(text, where) {
+  const die2 = (at) => die(`${where}: an alias or destructuring of the environment this check cannot follow: ${text.slice(text.lastIndexOf("\n", at) + 1).split("\n")[0].trim()}`);
+  if (/\{[^{}]*\benv\b[^{}]*\}\s*=\s*process\b(?!\.)/.test(text)) die(`${where}: destructures env out of process`);
+  for (const m of text.matchAll(/\bprocess\.env\b/g)) {
+    const before = text.slice(0, m.index);
+    const after = text.slice(m.index + m[0].length);
+    if (/^\s*(?:\?\.|\.|\[)/.test(after)) continue;
+    const ends = /^\s*(?:[,);]|\n|$)/.test(after);
+    if (ends && /\benv\??\s*(?::[^=;(){}]+)?=\s*$/.test(before)) continue;
+    if (/[(,]\s*$/.test(before) && /^\s*[,)]/.test(after) && takesEnv.has(callee(before))) continue;
+    die2(m.index);
+  }
+  for (const m of text.matchAll(/(?<![.\w])env\b/g)) {
+    const before = text.slice(0, m.index);
+    const after = text.slice(m.index + m[0].length);
+    if (/(?:=|\.\.\.|=>|\breturn)\s*$/.test(before) && /^\s*(?:[,);}]|\n|$)/.test(after)) die2(m.index);
+    if (/[(,]\s*$/.test(before) && /^\s*[,)]/.test(after)) {
+      const name = callee(before);
+      if (name && !takesEnv.has(name)) die2(m.index);
+    }
+  }
+}
+
 function reads(text, where, strict) {
+  followable(text, where);
   const found = new Set();
   for (const m of text.matchAll(/\benv(?:\.|\[["'])([A-Z][A-Z0-9_]*)/g)) found.add(m[1]);
   for (const m of text.matchAll(/[A-Za-z]Env: ["']([A-Z][A-Z0-9_]*)["']/g)) found.add(m[1]);
@@ -501,20 +552,24 @@ function reads(text, where, strict) {
 
 let found;
 if (mode === "seed") {
+  collect(seedParts.join("\n"));
   found = reads(seedParts.join("\n"), "seed", true);
 } else {
   found = new Set();
+  const sources = [];
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) { if (e.name !== "__tests__") walk(p); continue; }
-      if (!/\.[jt]s$/.test(e.name)) continue;
+      if (!/\.[jt]s$/.test(e.name) || /\.test\.[jt]s$/.test(e.name)) continue;
       let text = strip(fs.readFileSync(p, "utf8"));
+      collect(text);
       for (const part of taken.get(p) || []) text = text.replace(part, "");
-      for (const n of reads(text, p, false)) found.add(n);
+      sources.push([p, text]);
     }
   };
   walk("src");
+  for (const [p, text] of sources) for (const n of reads(text, p, false)) found.add(n);
   // Names src reads through a list (required/optional checks): quoted entries.
   const validation = strip(fs.readFileSync("src/utils/env-validation.ts", "utf8"));
   for (const m of validation.matchAll(/const (?:required|optional)\b[^=]*=\s*\[([\s\S]*?)\]/g)) {
@@ -597,6 +652,23 @@ sed 's/^unset ADMIN_USERNAME /unset JWT_SECRET ADMIN_USERNAME /' "$ENTRYPOINT_FI
 expect_failure "an entrypoint that removes JWT_SECRET" "the server does not see JWT_SECRET" \
   check_entrypoint_env "$WORKDIR/entrypoint-drops-jwt.sh"
 
+# A use of the environment the scan cannot follow must not pass unnoticed.
+# <mode> <file under server/> <line to append>
+env_reads_with() {
+  local tree="$WORKDIR/env-src"
+  rm -rf "$tree"
+  mkdir -p "$tree/prisma"
+  cp -R "$ROOT/server/src" "$tree/src"
+  cp "$ROOT/server/prisma/seed.ts" "$tree/prisma/seed.ts"
+  printf '%s\n' "$3" >> "$tree/$2"
+  ENV_READS_ROOT="$tree" env_reads "$1"
+}
+
+expect_failure "a seed that reads through an alias of process.env" "an alias or destructuring" \
+  env_reads_with seed prisma/seed.ts 'const vars = process.env; void vars.NEW_SEED_ONLY;'
+expect_failure "a server that destructures process.env" "an alias or destructuring" \
+  env_reads_with server src/index.ts 'const { ADMIN_PASSWORD } = process.env;'
+
 # ── An unset or empty database password stops compose ───────────────────────
 
 # compose_config <file> <env arguments...>: the resolved configuration, with an
@@ -636,7 +708,7 @@ check_compose_password() {
       if out="$(compose_config "$one" ${vars[@]+"${vars[@]}"} 2>&1)"; then
         echo "use $i resolves with the variable $state"
         bad=1
-      elif [[ "$out" != *POSTGRES_PASSWORD* || "$out" != *".env"* ]]; then
+      elif [[ "$out" != *"set POSTGRES_PASSWORD in .env"* ]]; then
         echo "use $i, $state: the message does not name the variable and .env: $out"
         bad=1
       fi
@@ -660,6 +732,9 @@ if docker compose version > /dev/null 2>&1; then
   sed 's/POSTGRES_PASSWORD:?/POSTGRES_PASSWORD?/' "$COMPOSE_FILE" > "$WORKDIR/compose-unset-only.yml"
   expect_failure "a compose file that accepts an empty password" "resolves with the variable empty" \
     check_compose_password "$WORKDIR/compose-unset-only.yml"
+  sed 's/ in [.]env}/}/g' "$COMPOSE_FILE" > "$WORKDIR/compose-no-env-hint.yml"
+  expect_failure "a compose message that does not name .env" "the message does not name the variable and .env" \
+    check_compose_password "$WORKDIR/compose-no-env-hint.yml"
 else
   echo "SKIP: the POSTGRES_PASSWORD cases need docker compose"
 fi
