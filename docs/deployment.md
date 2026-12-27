@@ -173,6 +173,8 @@ hardcodes `DATABASE_URL` to that service and the `api` service `depends_on`
 it; an external database needs a compose override of both), a `.env` with
 secrets (`POSTGRES_PASSWORD`, `ENCRYPTION_KEY`, `JWT_SECRET`) and the admin
 login (`ADMIN_USERNAME`, `ADMIN_PASSWORD`, see [First start](#first-start)).
+While `POSTGRES_PASSWORD` is unset or empty, every compose command for either
+compose file, also `down` and `ps`, stops with an error that names it and `.env`.
 For TLS termination alternatives (Caddy, nginx, Cloudflare Tunnel) see
 [HTTPS / TLS setup](HTTPS-SETUP.md).
 
@@ -313,6 +315,10 @@ whatever is missing:
   alone is recreated, nothing else is);
 - when `AGENT_TASKS_MCP_TOKEN` is set, an `agent-tasks` MCP connection to
   `AGENT_TASKS_MCP_URL`.
+
+After the seed the entrypoint removes the variables only the seed reads before
+it starts the server; the container's own environment keeps them, see
+[Seed-only variables](environment.md#seed-only-variables).
 
 The seed never changes the password of an existing user, so changing
 `ADMIN_PASSWORD` in `.env` after the first start has no effect; use

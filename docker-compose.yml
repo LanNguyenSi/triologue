@@ -27,7 +27,7 @@ services:
     environment:
       POSTGRES_DB: triologue
       POSTGRES_USER: triologue_user
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -99,7 +99,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3001
-      DATABASE_URL: postgresql://triologue_user:${POSTGRES_PASSWORD}@postgres:5432/triologue
+      DATABASE_URL: postgresql://triologue_user:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/triologue
       REDIS_URL: redis://redis:6379
       # Users without a daily mention limit (comma-separated user ids); empty keeps everyone limited.
       MENTION_UNLIMITED_USER_IDS: ${MENTION_UNLIMITED_USER_IDS:-}
