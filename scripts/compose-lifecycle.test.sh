@@ -516,7 +516,7 @@ function callee(before) {
 // property read, the value of something named env, or an argument of a function
 // in takesEnv. Anything else (another name, destructuring, a copy) fails.
 function followable(text, where) {
-  const die2 = (at) => die(`${where}: an alias or destructuring of the environment this check cannot follow: ${text.slice(text.lastIndexOf("\n", at) + 1).split("\n")[0].trim()}`);
+  const die2 = (at) => die(`${where}: an alias or destructuring of the environment this check cannot follow: ${text.slice(text.lastIndexOf("\n", at) + 1).split("\n")[0].trim()} (write process.env.NAME, or pass it to a parameter named env)`);
   if (/\{[^{}]*\benv\b[^{}]*\}\s*=\s*process\b(?!\.)/.test(text)) die(`${where}: destructures env out of process`);
   for (const m of text.matchAll(/\bprocess\.env\b/g)) {
     const before = text.slice(0, m.index);
@@ -666,6 +666,8 @@ env_reads_with() {
 
 expect_failure "a seed that reads through an alias of process.env" "an alias or destructuring" \
   env_reads_with seed prisma/seed.ts 'const vars = process.env; void vars.NEW_SEED_ONLY;'
+expect_failure "a seed that passes process.env to a parameter with another name" "an alias or destructuring" \
+  env_reads_with seed prisma/seed.ts 'function readsVars(vars: NodeJS.ProcessEnv) { return vars.NEW_SEED_ONLY; } readsVars(process.env);'
 expect_failure "a server that destructures process.env" "an alias or destructuring" \
   env_reads_with server src/index.ts 'const { ADMIN_PASSWORD } = process.env;'
 
