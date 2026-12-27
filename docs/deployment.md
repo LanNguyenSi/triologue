@@ -212,6 +212,48 @@ If any step fails, nothing is built and no partial `.sql` is published (a
 leftover `backups/.*.manual.sql.tmp` can be deleted). It is a database-only
 backup: it has no uploads archive.
 
+### The frontend nginx runs as the nginx user
+
+The `frontend` container runs master and workers as the image's `nginx` user
+(uid and gid 101), with all capabilities dropped and `no-new-privileges`, in
+both compose files. The image moves the pid file to `/tmp/nginx.pid` and gives
+that user nginx's cache and temp directory. It still listens on port 80 inside
+the container. That needs no capability only because Docker sets
+`net.ipv4.ip_unprivileged_port_start=0` in a container; in a setup that does
+not (host networking, or a runtime that leaves the kernel default of 1024),
+nginx cannot bind ports 80 and 443 as this user.
+
+What this asks of a host or an override:
+
+- **Mounted config files must be readable for uid 101.** A bind mount keeps the
+  owner and mode of the host file. A checkout or a pull under a restrictive
+  umask (`077`) leaves `nginx/traefik.conf` or `nginx/dev.conf` readable for
+  its owner only; nginx then stops at start with `open()
+  "/etc/nginx/conf.d/default.conf" failed (13: Permission denied)` and the
+  container restarts in a loop. `chmod 644 nginx/traefik.conf nginx/dev.conf`
+  fixes it, as it does for a config of your own.
+- **The image's entrypoint scripts cannot edit files under `/etc/nginx`.**
+  `NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE` has no effect.
+- **The TLS template (`client/nginx.conf`) with key files.** The shipped compose
+  files do not use it. If you mount it, publish port 443 yourself and mount the
+  certificate and key at the paths it names, readable for uid or gid 101.
+  certbot by default leaves the private key readable for root only, and nginx
+  then stops at start until you grant access. For a certbot tree on the host, where `live/` holds
+  links into `archive/`:
+
+  ```bash
+  chgrp -R 101 /etc/letsencrypt/live /etc/letsencrypt/archive
+  chmod -R g+rX /etc/letsencrypt/live /etc/letsencrypt/archive
+  ```
+
+  A renewal writes new files: check the access again (a certbot deploy hook can
+  repeat the two commands), then reload nginx
+  (`docker compose exec frontend nginx -s reload`).
+  Mounting copies of the two files that uid 101 owns works as well.
+
+`scripts/nginx-behaviour.docker-test.sh` checks the user, the dropped
+capabilities, a reload and a clean stop in a real container.
+
 ### Existing hosts: the api runs as uid 1000
 
 The api container runs as the image's `node` user (uid 1000) with all
@@ -471,7 +513,7 @@ The nginx proxy configs (`client/nginx.conf`, `client/nginx.default.conf`,
 `nginx/traefik.conf`, `nginx/dev.conf`) are checked structurally by
 `scripts/nginx-configs.test.sh` and at runtime, in a real nginx, by
 `scripts/nginx-behaviour.docker-test.sh` (upload limit, file-token
-logging and security headers); CI runs both.
+logging and security headers, and the unprivileged runtime); CI runs both.
 
 ## Backups
 

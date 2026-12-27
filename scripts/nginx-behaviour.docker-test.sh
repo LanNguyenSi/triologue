@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Behavioural test of the four nginx proxy configs against a real nginx.
 # scripts/nginx-configs.test.sh checks the configs structurally (fast, no
-# daemon); this script runs each one in the nginx image client/Dockerfile uses
-# and proves these invariants at runtime:
+# daemon); this script runs each one in the final stage of client/Dockerfile
+# (built here without the client bundle) and proves these invariants at runtime:
 #   1. a 10 MB body to /api/ is let through and a 13 MB body gets 413
 #      (client_max_body_size 12m in location ^~ /api/),
 #   2. GET and POST /api/files/<x> with a secret in the query never put the
@@ -25,13 +25,18 @@
 #      root file outside /assets/ carries no immutable Cache-Control.
 #      client/nginx.default.conf (no security headers, no gateway) is held to
 #      the /socket.io/ assertions alone.
+# All four configs, a fourth invariant: every process in the container, master
+# and workers, runs as uid 101 with no capability and no way to gain one, a
+# reload replaces the workers, and a stop ends with exit code 0.
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
-# hostname, and the nginx under test with the config copied to
-# /etc/nginx/conf.d/default.conf (docker cp, not a bind mount, so it also works
-# when the daemon cannot see the host's temp directory). client/nginx.conf is
-# the TLS template: a throwaway self-signed certificate is placed at the
-# letsencrypt path and requests go over 443 with -k.
+# hostname, and the nginx under test, started with the flags the compose
+# frontend service sets (cap_drop ALL, no-new-privileges), with the config
+# copied to /etc/nginx/conf.d/default.conf (docker cp, not a bind mount, so it
+# also works when the daemon cannot see the host's temp directory).
+# client/nginx.conf is the TLS template: a throwaway self-signed certificate is
+# placed at the letsencrypt path (key readable for uid 101) and requests go over
+# 443 with -k. Test fixtures inside the container are written as root.
 #
 #   bash scripts/nginx-behaviour.docker-test.sh
 #
@@ -88,6 +93,7 @@ TMP_ROOT="${TMPDIR:-/tmp}"
 TMP_ROOT="${TMP_ROOT%/}"
 WORK="$(mktemp -d "$TMP_ROOT/nginx-behaviour.XXXXXX")"
 RUN_ID="nginxbeh-$$-$(date +%s)"
+BUILT_IMAGE="$RUN_ID-image"
 CREATED_CONTAINERS=()
 CREATED_NETWORKS=()
 
@@ -104,6 +110,7 @@ cleanup() {
 }
 final_cleanup() {
   cleanup
+  docker image rm "$BUILT_IMAGE" > /dev/null 2>&1 || true
   # Remove the temp dir only by the literal path mktemp printed, and only if it
   # still has the shape mktemp gave it.
   case "$WORK" in
@@ -179,7 +186,8 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   docker start "$stub" > /dev/null
 
   CREATED_CONTAINERS+=("$ngx")
-  docker create --name "$ngx" --network "$net" "$IMAGE" > /dev/null
+  docker create --name "$ngx" --network "$net" --cap-drop ALL \
+    --security-opt no-new-privileges:true "$BUILT_IMAGE" > /dev/null
   docker cp "$conf" "$ngx:/etc/nginx/conf.d/default.conf"
   if [ "$tls" = 1 ]; then
     local cert="$dir/stage/etc/letsencrypt/live/opentriologue.ai"
@@ -189,6 +197,9 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
       echo "FAIL: openssl could not create the test certificate" >&2
       exit 2
     fi
+    # openssl writes the key 0600 for the host user; nginx reads it as uid 101,
+    # and the tar stream also carries the directory modes into the container.
+    chmod -R a+rX "$dir/stage"
     tar -C "$dir/stage" -cf - etc | docker cp - "$ngx:/"
   fi
   docker start "$ngx" > /dev/null
@@ -274,7 +285,7 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   # redirect to /index.html; /probe.txt is the request that location / itself
   # answers.
   if [ "$rel" = "nginx/traefik.conf" ] || [ "$rel" = "client/nginx.conf" ]; then
-    docker exec "$ngx" sh -c 'mkdir -p /usr/share/nginx/html/assets; echo "x" > /usr/share/nginx/html/assets/probe.js; echo "x" > /usr/share/nginx/html/probe.txt'
+    docker exec -u 0 "$ngx" sh -c 'mkdir -p /usr/share/nginx/html/assets; echo "x" > /usr/share/nginx/html/assets/probe.js; echo "x" > /usr/share/nginx/html/probe.txt'
     local hpath hdrs name
     for hpath in / /index.html /probe.txt /some/spa/route /assets/probe.js /assets/missing.js; do
       hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1$hpath" | tr -d '\r')"
@@ -310,7 +321,7 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
       done
       # A missing .html name falls back to the SPA shell (200) in both
       # configs, with the three headers once.
-      docker exec "$ngx" sh -c 'echo "SPA-SHELL" > /usr/share/nginx/html/index.html'
+      docker exec -u 0 "$ngx" sh -c 'echo "SPA-SHELL" > /usr/share/nginx/html/index.html'
       body="$(req "$scheme://127.0.0.1/missing.html")"
       code="$(status "$scheme://127.0.0.1/missing.html")"
       if [ "$code" = 200 ] && [ "$body" = "SPA-SHELL" ]; then pass "GET /missing.html falls back to the SPA shell (200)"; else fail "GET /missing.html answered $code with body '$body' (want 200 and the SPA shell)"; fi
@@ -319,7 +330,7 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
         if [ "$(printf '%s\n' "$hdrs" | grep -c -i -x -F "$name")" = 1 ]; then pass "GET /missing.html carries '$name' once"; else fail "GET /missing.html does not carry '$name' exactly once"; fi
       done
       # Only /assets/ is cached as immutable; a root file is not.
-      docker exec "$ngx" sh -c 'echo "x" > /usr/share/nginx/html/favicon.svg'
+      docker exec -u 0 "$ngx" sh -c 'echo "x" > /usr/share/nginx/html/favicon.svg'
       hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/favicon.svg" | tr -d '\r')"
       if printf '%s\n' "$hdrs" | grep -q -i '^cache-control:.*immutable'; then fail "GET /favicon.svg carries an immutable Cache-Control (got: $(printf '%s' "$hdrs" | tr '\n' '|'))"; else pass "GET /favicon.svg carries no immutable Cache-Control"; fi
       hdrs="$(req -D - -o /dev/null "$scheme://127.0.0.1/assets/probe.js" | tr -d '\r')"
@@ -350,10 +361,89 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     done
   fi
 
+  check_runtime "$ngx" "$scheme"
+
   cleanup
 }
 
+# One line per process of the container: pid, uid (all four ids), effective
+# capabilities, NoNewPrivs, command line. The listing shell runs as the
+# image's user too.
+processes() {
+  docker exec "$1" sh -c 'for d in /proc/[0-9]*; do
+    [ -r "$d/status" ] || continue
+    awk -v pid="${d#/proc/}" -v cmd="$(tr "\000\n" "  " < "$d/cmdline" 2> /dev/null)" \
+      "/^Uid:/ { uid = \$2 \",\" \$3 \",\" \$4 \",\" \$5 }
+       /^CapEff:/ { cap = \$2 }
+       /^NoNewPrivs:/ { nnp = \$2 }
+       END { if (uid != \"\") print pid, uid, cap, nnp, cmd }" "$d/status" 2> /dev/null
+  done' || true
+}
+worker_pids() { processes "$1" | grep 'nginx: worker process' | awk '{print $1}' | sort -n | tr '\n' ' '; }
+
+# 4. Unprivileged runtime, reload, stop.
+check_runtime() { # check_runtime <container> <scheme>
+  local ngx="$1" scheme="$2" procs bad before after i code exit_code
+  procs="$(processes "$ngx")"
+  bad="$(printf '%s\n' "$procs" | awk '$2 != "101,101,101,101" || $3 !~ /^0+$/ || $4 != 1')"
+  if grep -q '^1 .*nginx: master process' <<< "$procs" \
+    && grep -q 'nginx: worker process' <<< "$procs" && [ -z "$bad" ]; then
+    pass "master (pid 1) and workers run as uid 101 without capabilities, no-new-privileges"
+  else
+    fail "not every process runs unprivileged (pid uid CapEff NoNewPrivs cmd): $(printf '%s' "$procs" | tr '\n' '|')"
+  fi
+
+  before="$(worker_pids "$ngx")"
+  if docker exec "$ngx" nginx -s reload > /dev/null 2>&1; then
+    after="$before"
+    for ((i = 0; i < 20; i++)); do
+      sleep 0.5
+      after="$(worker_pids "$ngx")"
+      [ -n "$after" ] && [ "$after" != "$before" ] && break
+    done
+    code="$(status "$scheme://127.0.0.1/api/x")"
+    if [ -n "$after" ] && [ "$after" != "$before" ] && [ "$code" = 200 ]; then
+      pass "reload replaces the workers and /api/x still answers 200"
+    else
+      fail "reload: workers before '$before', after '$after', /api/x -> $code"
+    fi
+  else
+    fail "nginx -s reload failed"
+  fi
+
+  docker stop -t 10 "$ngx" > /dev/null
+  exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$ngx")"
+  if [ "$exit_code" = 0 ]; then
+    pass "docker stop ends nginx with exit code 0"
+  else
+    fail "docker stop: exit code $exit_code"
+  fi
+  if docker logs "$ngx" 2>&1 | grep -E '\[(warn|alert|emerg|crit)\].*(Permission denied|"user" directive)'; then
+    fail "nginx logged a permission or user-directive problem"
+  else
+    pass "no permission or user-directive message in the log"
+  fi
+}
+
+# The image under test: the final stage of client/Dockerfile with every
+# instruction except the copy of the client bundle, which would need the whole
+# npm build and changes nothing about how nginx runs.
+awk '$1 == "FROM" { stage = "" } { stage = stage $0 "\n" } END { printf "%s", stage }' \
+  "$REPO_ROOT/client/Dockerfile" | sed '/^COPY --from=builder /d' > "$WORK/Dockerfile"
+# The build context holds the baked default config with mode 0600, as a checkout
+# under umask 077 would have it: the image must make it readable by itself.
+mkdir "$WORK/context"
+cp "$REPO_ROOT/client/nginx.default.conf" "$WORK/context/"
+chmod 600 "$WORK/context/nginx.default.conf"
+docker build -q -t "$BUILT_IMAGE" -f "$WORK/Dockerfile" "$WORK/context" > /dev/null
+
 echo "image: $IMAGE"
+if docker run --rm --name "$RUN_ID-read" --cap-drop ALL --security-opt no-new-privileges:true \
+  --entrypoint sh "$BUILT_IMAGE" -c 'test -r /etc/nginx/conf.d/default.conf' > /dev/null 2>&1; then
+  pass "the image's default config is readable by its user although the build context file is 0600"
+else
+  fail "the image's default config is not readable by the image's user"
+fi
 RAN=0
 for entry in "${CONFIGS[@]}"; do
   rel="${entry%%:*}"

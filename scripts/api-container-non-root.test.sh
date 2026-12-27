@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Structural guard for the api container running unprivileged. The api parses
-# uploaded files with poppler and tesseract, so it must not run as root with the
-# default capability set. The guard checks the files, not a running container:
-#   - the image server/Dockerfile builds (its last stage, or the stage a
-#     compose service names with build.target) ends with a USER that is neither
-#     root nor in the root group, and no chmod makes a path world-writable
-#     (octal ending in 2, 3, 6 or 7, or symbolic o+w, a+w, +w, a+rwx):
-#     writability comes from ownership, not from the mode;
-#   - the api service of docker-compose.yml and docker-compose.dev.yml carries
-#     cap_drop: [ALL] and security_opt: ["no-new-privileges:true"], and does not
-#     undo them: no user: override to root, no privileged: true, no cap_add;
+# Structural guard for the api and frontend containers running unprivileged.
+# The api parses uploaded files with poppler and tesseract, and the frontend's
+# nginx faces the network, so neither may run as root with the default
+# capability set. The guard checks the files, not a running container:
+#   - the image server/Dockerfile and client/Dockerfile each build (the last
+#     stage, or the stage a compose service names with build.target) ends with a
+#     USER that is neither root nor in the root group, and no chmod makes a path
+#     world-writable (octal ending in 2, 3, 6 or 7, or symbolic o+w, a+w, +w,
+#     a+rwx): writability comes from ownership, not from the mode;
+#   - the api and frontend services of docker-compose.yml and
+#     docker-compose.dev.yml carry cap_drop: [ALL] and
+#     security_opt: ["no-new-privileges:true"], and do not undo them: no user:
+#     override to root, no privileged: true, no cap_add;
 #   - the dev api mounts /app/uploads from a declared named volume, not a host
 #     path (a host directory is not writable by uid 1000 on every VM mount).
-# A real check that the process runs as uid 1000 with no capabilities needs the
-# built image and stays a manual step (docs/deployment.md).
+# A real check that the api runs as uid 1000 with no capabilities needs the
+# built image and stays a manual step (docs/deployment.md); for the frontend,
+# scripts/nginx-behaviour.docker-test.sh runs it in a real container.
 # Negative controls run the same check on mutated copies in a temp dir and must
 # fail; a mutation whose anchor does not match exactly once is a hard error.
 # Needs js-yaml from the root node_modules (npm ci at the repository root).
@@ -38,7 +41,8 @@ pass() { pass_count=$((pass_count + 1)); echo "PASS: $1"; }
 fail() { fail_count=$((fail_count + 1)); echo "FAIL: $1"; }
 
 # check <tree>: print one line per failed expectation, exit 1 when any. The tree
-# holds server/Dockerfile, docker-compose.yml and docker-compose.dev.yml.
+# holds server/Dockerfile, client/Dockerfile, docker-compose.yml and
+# docker-compose.dev.yml.
 check() {
   (cd "$ROOT" && node - "$1" <<'NODE'
 const fs = require("fs");
@@ -98,29 +102,9 @@ for (const f of COMPOSE_FILES) {
   catch (e) { fail(`FAIL: ${f} cannot be read: ${e.message}`); }
 }
 
-// The image that runs is the stage a compose build.target names, else the last.
-const targets = new Set();
-for (const doc of Object.values(docs)) {
-  const build = ((doc.services || {}).api || {}).build;
-  if (build && typeof build === "object" && build.target) targets.add(String(build.target));
-}
+// Each guarded service and the Dockerfile that builds its image.
+const SERVICES = [["api", "server/Dockerfile"], ["frontend", "client/Dockerfile"]];
 
-const dockerfile = "server/Dockerfile";
-let text = "";
-try { text = fs.readFileSync(path.join(root, dockerfile), "utf8"); }
-catch (e) { fail(`FAIL: ${dockerfile} cannot be read: ${e.message}`); }
-const found = stages(text);
-if (!found.length) fail(`FAIL: ${dockerfile} has no stage, so there is no image to check`);
-const runStages = found.length
-  ? (targets.size ? [...targets].map((t) => found.filter((s) => s.name === t).pop()) : [found[found.length - 1]])
-  : [];
-for (const stage of runStages) {
-  if (!stage) { fail(`FAIL: ${dockerfile}: a compose build.target names a stage the file does not have`); continue; }
-  const label = `${dockerfile} (${stage.name ? "stage " + stage.name : "last stage"})`;
-  const users = stage.lines.filter((l) => l.split(/\s+/)[0].toLowerCase() === "user");
-  if (!users.length) fail(`FAIL: ${label}: no USER directive, the api runs as root`);
-  else judgeUser(`${label}: last USER`, users[users.length - 1].split(/\s+/).slice(1).join(" "));
-}
 // A mode that lets every user write: an octal whose last digit has the write
 // bit (2, 3, 6, 7), or a symbolic clause that adds w for others, all or nobody
 // named (+w is filtered by the umask but still a world-writable intent).
@@ -131,25 +115,50 @@ function worldWritable(mode) {
     return m !== null && m[3].includes("w") && (m[1] === "" || /[oa]/.test(m[1]));
   });
 }
-for (const line of found.flatMap((s) => s.lines)) {
-  for (const seg of line.split(/&&|;|\|\|/)) {
-    const words = seg.trim().split(/\s+/);
-    const at = words.indexOf("chmod");
-    if (at < 0) continue;
-    const args = words.slice(at + 1).filter((w) => !w.startsWith("-") || /^-[ugoa]*[+=]/.test(w));
-    if (args.length && worldWritable(args[0])) fail(`FAIL: ${dockerfile}: chmod ${args[0]} makes a path world-writable, use ownership instead: ${seg.trim()}`);
+for (const [service, dockerfile] of SERVICES) {
+  // The image that runs is the stage a compose build.target names, else the last.
+  const targets = new Set();
+  for (const doc of Object.values(docs)) {
+    const build = ((doc.services || {})[service] || {}).build;
+    if (build && typeof build === "object" && build.target) targets.add(String(build.target));
   }
-}
 
-for (const [file, doc] of Object.entries(docs)) {
-  const cfg = (doc.services || {}).api;
-  if (!cfg || typeof cfg !== "object") { fail(`FAIL: ${file} has no api service`); continue; }
-  if (!asList(cfg.cap_drop).some((v) => v.trim().toUpperCase() === "ALL")) fail(`FAIL: ${file}: api must cap_drop ALL: cap_drop ${JSON.stringify(cfg.cap_drop)}`);
-  if (!asList(cfg.security_opt).some((v) => v.trim().toLowerCase() === "no-new-privileges:true")) fail(`FAIL: ${file}: api must set security_opt no-new-privileges:true: security_opt ${JSON.stringify(cfg.security_opt)}`);
-  if (cfg.user != null && String(cfg.user).trim() !== "") judgeUser(`${file}: api user override`, cfg.user);
-  const priv = cfg.privileged;
-  if (priv === true || ["true", "yes", "on", "1"].includes(String(priv).trim().toLowerCase())) fail(`FAIL: ${file}: api must not run privileged`);
-  if (asList(cfg.cap_add).some((v) => v.trim())) fail(`FAIL: ${file}: api must not cap_add, it defeats cap_drop ALL: cap_add ${JSON.stringify(cfg.cap_add)}`);
+  let text = "";
+  try { text = fs.readFileSync(path.join(root, dockerfile), "utf8"); }
+  catch (e) { fail(`FAIL: ${dockerfile} cannot be read: ${e.message}`); }
+  const found = stages(text);
+  if (!found.length) fail(`FAIL: ${dockerfile} has no stage, so there is no image to check`);
+  const runStages = found.length
+    ? (targets.size ? [...targets].map((t) => found.filter((s) => s.name === t).pop()) : [found[found.length - 1]])
+    : [];
+  for (const stage of runStages) {
+    if (!stage) { fail(`FAIL: ${dockerfile}: a compose build.target names a stage the file does not have`); continue; }
+    const label = `${dockerfile} (${stage.name ? "stage " + stage.name : "last stage"})`;
+    const users = stage.lines.filter((l) => l.split(/\s+/)[0].toLowerCase() === "user");
+    if (!users.length) fail(`FAIL: ${label}: no USER directive, the ${service} runs as root`);
+    else judgeUser(`${label}: last USER`, users[users.length - 1].split(/\s+/).slice(1).join(" "));
+  }
+  for (const line of found.flatMap((s) => s.lines)) {
+    for (const seg of line.split(/&&|;|\|\|/)) {
+      const words = seg.trim().split(/\s+/);
+      const at = words.indexOf("chmod");
+      if (at < 0) continue;
+      const args = words.slice(at + 1).filter((w) => !w.startsWith("-") || /^-[ugoa]*[+=]/.test(w));
+      if (args.length && worldWritable(args[0])) fail(`FAIL: ${dockerfile}: chmod ${args[0]} makes a path world-writable, use ownership instead: ${seg.trim()}`);
+    }
+  }
+
+  for (const [file, doc] of Object.entries(docs)) {
+    const cfg = (doc.services || {})[service];
+    if (!cfg || typeof cfg !== "object") { fail(`FAIL: ${file} has no ${service} service`); continue; }
+    const who = `${file}: ${service}`;
+    if (!asList(cfg.cap_drop).some((v) => v.trim().toUpperCase() === "ALL")) fail(`FAIL: ${who} must cap_drop ALL: cap_drop ${JSON.stringify(cfg.cap_drop)}`);
+    if (!asList(cfg.security_opt).some((v) => v.trim().toLowerCase() === "no-new-privileges:true")) fail(`FAIL: ${who} must set security_opt no-new-privileges:true: security_opt ${JSON.stringify(cfg.security_opt)}`);
+    if (cfg.user != null && String(cfg.user).trim() !== "") judgeUser(`${who} user override`, cfg.user);
+    const priv = cfg.privileged;
+    if (priv === true || ["true", "yes", "on", "1"].includes(String(priv).trim().toLowerCase())) fail(`FAIL: ${who} must not run privileged`);
+    if (asList(cfg.cap_add).some((v) => v.trim())) fail(`FAIL: ${who} must not cap_add, it defeats cap_drop ALL: cap_add ${JSON.stringify(cfg.cap_add)}`);
+  }
 }
 // The dev api keeps /app/uploads in a named volume: a host bind mount's
 // ownership depends on the host uid and the VM mount (colima, Docker Desktop),
@@ -186,27 +195,41 @@ NODE
 # ── The shipped files ────────────────────────────────────────────────────────
 
 if out="$(check "$ROOT" 2>&1)"; then
-  pass "server/Dockerfile and both compose api services are unprivileged"
+  pass "both Dockerfiles and the api and frontend services of both compose files are unprivileged"
 else
   fail "shipped files: $out"
 fi
 
 # ── Negative controls: each mutation must make the check fail ────────────────
 
-mut_tree() { # mut_tree <name>: copy the three files into $WORKDIR/<name>
-  mkdir -p "$WORKDIR/$1/server"
+mut_tree() { # mut_tree <name>: copy the four files into $WORKDIR/<name>
+  mkdir -p "$WORKDIR/$1/server" "$WORKDIR/$1/client"
   cp "$ROOT/server/Dockerfile" "$WORKDIR/$1/server/Dockerfile"
+  cp "$ROOT/client/Dockerfile" "$WORKDIR/$1/client/Dockerfile"
   cp "$ROOT/docker-compose.yml" "$ROOT/docker-compose.dev.yml" "$WORKDIR/$1/"
 }
 
-# control <name> <file in tree> <sed expression> <anchor regex> <expected text>
+# The lines of one service in a compose file: from its key to the next service
+# or top-level key.
+SERVICE_END='^(  [a-z_-]+:|[a-z_-]+:)$'
+
+# control <name> <file in tree> <sed expression> <anchor regex> <expected text> [service]
+# With a service, the anchor is counted and the expression applied in that
+# service's block only.
 control() {
-  local name="$1" file="$2" expr="$3" anchor="$4" want="$5" tree out n
+  local name="$1" file="$2" expr="$3" anchor="$4" want="$5" service="${6:-}" tree out n
   tree="$WORKDIR/$name"
   mut_tree "$name"
-  n="$(grep -cE "$anchor" "$tree/$file" || true)"
+  if [ -n "$service" ]; then
+    n="$(sed -nE "/^  $service:\$/,/$SERVICE_END/p" "$tree/$file" | grep -cE "$anchor" || true)"
+    expr="/^  $service:\$/,/$SERVICE_END/{
+$expr
+}"
+  else
+    n="$(grep -cE "$anchor" "$tree/$file" || true)"
+  fi
   if [ "$n" -ne 1 ]; then
-    echo "ERROR: control $name: anchor '$anchor' matches $n lines in $file, want exactly 1" >&2
+    echo "ERROR: control $name: anchor '$anchor' matches $n lines in $file ${service:+(service $service) }, want exactly 1" >&2
     exit 2
   fi
   sed -E "$expr" "$tree/$file" > "$tree/$file.new" && mv "$tree/$file.new" "$tree/$file"
@@ -239,14 +262,21 @@ control stage-without-user server/Dockerfile '$a\
 FROM node:22-slim AS final' '^USER node$' 'stage final): no USER'
 # shellcheck disable=SC2016
 control user-variable server/Dockerfile 's/^USER node$/USER ${APP_USER}/' '^USER node$' 'cannot judge the account'
-control cap-drop-other docker-compose.yml 's/^    cap_drop: \[ALL\]$/    cap_drop: [NET_RAW]/' '^    cap_drop: \[ALL\]$' 'must cap_drop ALL'
+control cap-drop-other docker-compose.yml 's/^    cap_drop: \[ALL\]$/    cap_drop: [NET_RAW]/' '^    cap_drop: \[ALL\]$' 'must cap_drop ALL' api
 control api-renamed docker-compose.yml 's/^  api:$/  backend:/' '^  api:$' 'has no api service'
-control no-cap-drop docker-compose.yml '/^    cap_drop: \[ALL\]$/d' '^    cap_drop: \[ALL\]$' 'must cap_drop ALL'
-control no-new-privs docker-compose.yml '/^    security_opt: \["no-new-privileges:true"\]$/d' '^    security_opt: ' 'no-new-privileges:true'
-control cap-add docker-compose.yml 's/^    cap_drop: \[ALL\]$/&\n    cap_add: [NET_ADMIN]/' '^    cap_drop: \[ALL\]$' 'must not cap_add'
-control compose-user-root docker-compose.yml 's/^    cap_drop: \[ALL\]$/&\n    user: root/' '^    cap_drop: \[ALL\]$' 'api user override'
-control privileged docker-compose.yml 's/^    cap_drop: \[ALL\]$/&\n    privileged: true/' '^    cap_drop: \[ALL\]$' 'must not run privileged'
-control dev-no-cap-drop docker-compose.dev.yml '/^    cap_drop: \[ALL\]$/d' '^    cap_drop: \[ALL\]$' 'docker-compose.dev.yml: api must cap_drop ALL'
+control frontend-renamed docker-compose.yml 's/^  frontend:$/  web:/' '^  frontend:$' 'has no frontend service'
+control frontend-image-no-user client/Dockerfile '/^USER nginx$/d' '^USER nginx$' 'client/Dockerfile (last stage): no USER directive'
+control frontend-image-user-root client/Dockerfile 's/^USER nginx$/USER root/' '^USER nginx$' 'runs as root'
+for svc in api frontend; do
+  for f in docker-compose.yml docker-compose.dev.yml; do
+    t="$svc-${f%.yml}"
+    control "$t-no-cap-drop" "$f" '/^    cap_drop: \[ALL\]$/d' '^    cap_drop: \[ALL\]$' "$f: $svc must cap_drop ALL" "$svc"
+    control "$t-no-new-privs" "$f" '/^    security_opt: \["no-new-privileges:true"\]$/d' '^    security_opt: ' "$f: $svc must set security_opt no-new-privileges:true" "$svc"
+  done
+  control "$svc-cap-add" docker-compose.yml 's/^    cap_drop: \[ALL\]$/&\n    cap_add: [NET_ADMIN]/' '^    cap_drop: \[ALL\]$' "$svc must not cap_add" "$svc"
+  control "$svc-compose-user-root" docker-compose.yml 's/^    cap_drop: \[ALL\]$/&\n    user: root/' '^    cap_drop: \[ALL\]$' "$svc user override" "$svc"
+  control "$svc-privileged" docker-compose.yml 's/^    cap_drop: \[ALL\]$/&\n    privileged: true/' '^    cap_drop: \[ALL\]$' "$svc must not run privileged" "$svc"
+done
 control dev-uploads-bind docker-compose.dev.yml 's|^      - uploads_data:/app/uploads$|      - ./server/uploads:/app/uploads|' '^      - uploads_data:/app/uploads$' 'must be a named volume'
 control dev-uploads-undeclared docker-compose.dev.yml '/^  uploads_data:$/,+1d' '^  uploads_data:$' 'is not declared under volumes'
 control dev-uploads-unmounted docker-compose.dev.yml '/^      - uploads_data:\/app\/uploads$/d' '^      - uploads_data:/app/uploads$' 'must mount /app/uploads exactly once'
