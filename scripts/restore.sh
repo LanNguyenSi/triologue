@@ -76,7 +76,7 @@
 #                timeout command it runs unbounded, after a line that says so)
 #
 # Called by `make restore`; it restores the database only, never the uploads
-# or api_data archives of the same stamp (see docs/deployment.md). It runs
+# archive of the same stamp (see docs/deployment.md). It runs
 # from the repository root whatever the caller's cwd is.
 set -euo pipefail
 

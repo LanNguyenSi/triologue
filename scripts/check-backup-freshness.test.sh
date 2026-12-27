@@ -16,12 +16,13 @@ pass_count=0
 pass() { pass_count=$((pass_count + 1)); echo "PASS: $1"; }
 fail() { fail_count=$((fail_count + 1)); echo "FAIL: $1"; }
 
-# Write a fresh dump plus both archives (the complete set backup.sh publishes).
+# Write a fresh dump plus the uploads archive (the complete set backup.sh
+# publishes). An api_data archive is no longer produced or checked; where a case
+# needs one it adds it by hand.
 write_set() {
   local dir="$1" stamp="$2"
   echo "-- fresh dump" > "$dir/$stamp.sql"
   echo "archive" > "$dir/$stamp.uploads.tar.gz"
-  echo "archive" > "$dir/$stamp.api_data.tar.gz"
 }
 
 # --- (a) fresh dump -> OK, exit 0 ---
@@ -113,16 +114,17 @@ write_set() {
   fi
 }
 
-# --- (g) dump fresh but no api_data archive -> FAIL naming the api_data archives ---
+# --- (g) fresh dump plus uploads, no api_data archive -> OK: api_data is no
+# longer one of the kinds the alarm checks, so its absence is not a failure ---
 {
   d="$WORKDIR/case_g"
   mkdir -p "$d"
   write_set "$d" 20260825_000000
-  rm "$d/20260825_000000.api_data.tar.gz"
   rc=0
   out=$(BACKUP_DIR="$d" "$CHECK_SCRIPT") && rc=0 || rc=$?
-  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "no api_data archives in"; then
-    pass "(g) missing api_data archive -> FAIL, exit 1"
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "backup-freshness OK:" \
+    && ! printf '%s' "$out" | grep -q "api_data"; then
+    pass "(g) missing api_data archive -> OK, exit 0 (not a checked kind)"
   else
     fail "(g) missing api_data archive: rc=$rc out=$out"
   fi
@@ -144,34 +146,37 @@ write_set() {
   fi
 }
 
-# --- (i) fresh dump, stale api_data archive -> FAIL ---
+# --- (i) a pre-existing stale, empty api_data archive alongside a fresh set is
+# ignored: the alarm checks neither its age nor its size ---
 {
   d="$WORKDIR/case_i"
   mkdir -p "$d"
   write_set "$d" 20260825_000000
   old_stamp=$(date -u -v-3d +%Y%m%d%H%M.%S 2>/dev/null || date -u -d '3 days ago' +%Y%m%d%H%M.%S)
+  : > "$d/20260825_000000.api_data.tar.gz"
   touch -t "$old_stamp" "$d/20260825_000000.api_data.tar.gz"
   rc=0
   out=$(BACKUP_DIR="$d" "$CHECK_SCRIPT") && rc=0 || rc=$?
-  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "api_data.tar.gz age="; then
-    pass "(i) stale api_data archive -> FAIL, exit 1"
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "backup-freshness OK:" \
+    && ! printf '%s' "$out" | grep -q "api_data"; then
+    pass "(i) stale empty api_data archive -> OK, exit 0 (ignored)"
   else
-    fail "(i) stale api_data archive: rc=$rc out=$out"
+    fail "(i) stale empty api_data archive: rc=$rc out=$out"
   fi
 }
 
-# --- (j) 0-byte newest archive -> FAIL ---
+# --- (j) 0-byte newest uploads archive -> FAIL, exit 1 ---
 {
   d="$WORKDIR/case_j"
   mkdir -p "$d"
   write_set "$d" 20260825_000000
-  : > "$d/20260825_000000.api_data.tar.gz"
+  : > "$d/20260825_000000.uploads.tar.gz"
   rc=0
   out=$(BACKUP_DIR="$d" "$CHECK_SCRIPT") && rc=0 || rc=$?
-  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "reason=0-byte api_data"; then
-    pass "(j) 0-byte archive -> FAIL, exit 1"
+  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "reason=0-byte uploads"; then
+    pass "(j) 0-byte uploads archive -> FAIL, exit 1"
   else
-    fail "(j) 0-byte archive: rc=$rc out=$out"
+    fail "(j) 0-byte uploads archive: rc=$rc out=$out"
   fi
 }
 

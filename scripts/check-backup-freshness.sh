@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Freshness alarm for triologue backups (scripts/backup.sh output).
 #
-# Checks three kinds of file in BACKUP_DIR: the newest *.sql dump, the newest
-# *.uploads.tar.gz and the newest *.api_data.tar.gz. Each kind must exist, be
-# non-empty and be no older than MAX_AGE_HOURS (default 48). Prints exactly
-# one result line and exits 0 (OK) or 1 (FAIL, naming the first kind that
-# failed). A host that has not yet run the archive-writing backup.sh once
-# fails on the missing archives until that first run. This is a passive alarm:
+# Checks two kinds of file in BACKUP_DIR: the newest *.sql dump and the newest
+# *.uploads.tar.gz. Each kind must exist, be non-empty and be no older than
+# MAX_AGE_HOURS (default 48). Prints exactly one result line and exits 0 (OK)
+# or 1 (FAIL, naming the first kind that failed). A host that has not yet run
+# the archive-writing backup.sh once fails on the missing uploads archive until
+# that first run. This is a passive alarm:
 # it does not page or notify by itself, so something has to read the log
 # or watch the exit code.
 #
@@ -43,7 +43,7 @@ newest_of() {
 
 summary=""
 # label|glob|noun used in messages
-for spec in 'dump|*.sql|dumps' 'uploads|*.uploads.tar.gz|uploads archives' 'api_data|*.api_data.tar.gz|api_data archives'; do
+for spec in 'dump|*.sql|dumps' 'uploads|*.uploads.tar.gz|uploads archives'; do
   label="${spec%%|*}"
   rest="${spec#*|}"
   pattern="${rest%%|*}"

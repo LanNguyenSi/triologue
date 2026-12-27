@@ -56,7 +56,7 @@ pre_update:
   # `make backup` or the operator's daily cron took one). Dump-only on
   # purpose: the relay container is node:22-alpine with busybox sh and no
   # bash, so scripts/backup.sh cannot run here, and a migration touches only
-  # the database; the uploads and api_data archives stay with the daily cron
+  # the database; the uploads archive stays with the daily cron
   # (docs/deployment.md, required first-install step). The script writes
   # backups/pre-deploy/<UTC stamp>.sql, validates it, and keeps the newest 5
   # (KEEP_PRE_DEPLOY). pre_update runs before `git pull`, so a failed dump

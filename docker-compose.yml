@@ -11,7 +11,7 @@
 #   make up        Start all production services
 #   make dev       Local backend stack (postgres + redis + api), dev project
 #   make dev-full  Full local stack incl. frontend on :3000, dev project
-#   make backup    Dump + uploads + api_data archives before any deploy
+#   make backup    Dump + uploads archive before any deploy
 #   make deploy    Production deploy (backup -> build -> update -> status)
 #
 # ⚠️  NEVER run `docker compose down -v`: this deletes the database!
@@ -119,7 +119,6 @@ services:
     restart: unless-stopped
     volumes:
       - ./server/uploads:/app/uploads
-      - api_data:/app/data
       # Application logs (winston: error.log, combined.log) in a named volume, so
       # they survive an api container recreate; a fresh or existing host needs no
       # chown (Docker seeds a new empty volume from the image's node-owned
@@ -203,8 +202,6 @@ volumes:
   postgres_data:
     driver: local
   redis_data:
-    driver: local
-  api_data:
     driver: local
   api_logs:
     driver: local

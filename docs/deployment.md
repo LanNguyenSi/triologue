@@ -189,11 +189,11 @@ the paths without a migration plan. Copy `backups/` off the host (see
 [Off-host copy](#off-host-copy)); until then the restore points share the
 database's disk.
 
-`make deploy` starts with `make backup`, which also archives the `api_data`
-volume through the running `api` container, so `make deploy` aborts (before
-`build` and `update`) when that container is not running, for example in a
-crash loop or after a stop. Either bring the `api` container up first (fix the
-cause, then `docker compose up -d api`), or take a dump by hand and run the
+`make deploy` starts with `make backup`, which writes a database dump and an
+archive of `server/uploads`. A stopped `api` container does not abort it, the
+dump needs only the `postgres` container. When the backup fails for another
+reason, for example an unreadable file in `server/uploads`, `make deploy` stops
+before `build` and `update`. Fix the cause, or take a dump by hand and run the
 remaining steps yourself. Run this from the repository root as one command: it
 writes the dump to a hidden temp file, publishes it only after pg_dump's
 completion marker is present, and builds only after that:
@@ -208,63 +208,58 @@ completion marker is present, and builds only after that:
 
 If any step fails, nothing is built and no partial `.sql` is published (a
 leftover `backups/.*.manual.sql.tmp` can be deleted). It is a database-only
-backup: it has no uploads or `api_data` archive.
+backup: it has no uploads archive.
 
 ### Existing hosts: the api runs as uid 1000
 
 The api container runs as the image's `node` user (uid 1000) with all
 capabilities dropped and `no-new-privileges`. Hosts that ran an earlier image
-hold root-owned files in `server/uploads/` and in the `api_data` volume, which
-the unprivileged api cannot write: uploads fail. The entrypoint checks `/app/uploads`, `/app/data` and
+hold root-owned files in `server/uploads/`, which the unprivileged api cannot
+write: uploads fail. The entrypoint checks `/app/uploads` and
 `/app/logs` before anything else and exits non-zero with a `FATAL: <dir> is not
 writable by uid 1000` line when one is not writable, so a missed `chown` shows
 up as a container that fails its start (and a failed deploy) instead of a
 healthy api that answers every upload with an error.
 
-Do the `chown` before the first deploy of this change, from the repository
-root of the deploy checkout. The compose project is `triologue`, so the volume
-is `triologue_api_data` (check with `docker volume ls | grep api_data`). Take
-the backup first: `make backup` archives `api_data` through the running
-`triologue-api` container and aborts when it is stopped.
+Do the `chown` before the first deploy of this change, from the repository root
+of the deploy checkout. Take the backup first: `make backup` writes the dump and
+the uploads archive, and no longer needs the api container to be running.
 
 ```bash
-make backup && make build      # api still running, the long steps happen first
+make backup && make build      # the long steps happen first
 docker compose stop api
 chown -R 1000:1000 server/uploads
-docker run --rm -v triologue_api_data:/data alpine chown -R 1000:1000 /data
 make update
 ```
 
 The chown must be recursive and complete: the entrypoint also refuses to start
-when any file under `/app/uploads`, `/app/data` or `/app/logs` is not owned by
+when any file under `/app/uploads` or `/app/logs` is not owned by
 the running uid (a root-owned file left by a non-recursive chown, say). A fresh
 `triologue_api_logs` volume needs nothing; only if the `FATAL` line names
 `/app/logs`, fix that volume the same way:
 `docker run --rm -v triologue_api_logs:/data alpine chown -R 1000:1000 /data`.
 
 Production deploys through the relay (`.relay.yml`), which takes only a
-database dump itself, so the uploads and `api_data` archives come from the
-daily cron's set (or a manual `make backup` before this step). Stop the api,
-run the same two `chown` commands, then trigger the relay deploy as usual:
+database dump itself, so the uploads archive comes from the daily cron's set
+(or a manual `make backup` before this step). Stop the api, run the `chown`,
+then trigger the relay deploy as usual:
 
 ```bash
 docker compose stop api
 chown -R 1000:1000 server/uploads
-docker run --rm -v triologue_api_data:/data alpine chown -R 1000:1000 /data
 # trigger the relay deploy
 ```
 
-A fresh install needs the uploads half once, before the first start:
+A fresh install needs the uploads chown once, before the first start:
 `server/uploads` is tracked in git (`.gitkeep`), so a clone owns it as the
-cloning user, not as uid 1000. Run `chown -R 1000:1000 server/uploads`. The
-`api_data` volume needs nothing: Docker copies the image's node-owned
-`/app/data` into a new empty volume. New uploads are written as uid 1000.
+cloning user, not as uid 1000. Run `chown -R 1000:1000 server/uploads`. New
+uploads are written as uid 1000.
 
 Check after the deploy: `docker exec triologue-api id` prints `uid=1000(node)`,
 `docker exec triologue-api grep -E 'CapEff|NoNewPrivs' /proc/1/status` prints
 `CapEff: 0000000000000000` and `NoNewPrivs: 1`, and
-`docker exec triologue-api sh -c 'for d in /app/uploads /app/data /app/logs; do t=$d/.probe && : > $t && rm $t && [ -z "$(find $d ! -user $(id -u) -print -quit)" ] && echo "$d writable and owned"; done'`
-prints three `writable and owned` lines.
+`docker exec triologue-api sh -c 'for d in /app/uploads /app/logs; do t=$d/.probe && : > $t && rm $t && [ -z "$(find $d ! -user $(id -u) -print -quit)" ] && echo "$d writable and owned"; done'`
+prints two `writable and owned` lines.
 
 ### Firewall (first install)
 
@@ -289,7 +284,7 @@ Persist it with your distribution's iptables persistence (for example
 On a host deployed through agent-relay, also install the daily backup cron
 (`/etc/cron.d/triologue-backup`, see [Backups](#backups)): relay deploys only
 take a pre-deploy database dump, and the cron is the only source of the uploads
-and `api_data` archives.
+archive.
 
 Every start of the `api` container applies pending migrations and then runs
 the seed (`server/entrypoint.sh`, `server/prisma/seed.ts`). The seed creates
@@ -481,7 +476,6 @@ into `backups/` per run, all files with the same `YYYYMMDD_HHMMSS` stamp:
 | --- | --- | --- |
 | `<stamp>.sql` | Postgres dump (`pg_dump --clean --if-exists`) | `docker exec` into the `postgres` container |
 | `<stamp>.uploads.tar.gz` | attachment files | the host directory `server/uploads` (bind mount, `UPLOADS_DIR` overrides it) |
-| `<stamp>.api_data.tar.gz` | files of the `api_data` volume | `/app/data` of the running `triologue-api` container, read with `docker exec ... tar` (`API_CONTAINER`, `API_DATA_PATH` override it) |
 
 Every file is written to a temp file, checked (for the dump: size and, as
 `scripts/restore.sh` checks it before restoring, the completion line
@@ -491,16 +485,23 @@ dump's own `\restrict <key>` opener after its last occurrence; for the
 archives: `tar -t`) and only then published, so a failed run never leaves a
 truncated file behind. A dump that is merely cut at a statement boundary, or
 whose data only quotes the completion phrase (a chat message), is refused.
-If an archive fails, for
-example because the `api` container is not running, the script prints the
-reason, exits non-zero and keeps the dump if it was valid. It then also skips
+If an archive fails (for example the uploads
+directory is unreadable, or `tar` exits with a hard error), the script prints
+the reason, exits non-zero and keeps the dump if it was valid. It then also skips
 the off-host copy and the rotation, so a broken set never pushes the last
-complete set out. Dumps and archives are rotated separately with the same
+complete set out. A GNU `tar` that exits 1 while archiving a directory that
+changes underneath it (a file appears, vanishes or is edited during the read) is
+not such a failure: once the finished archive passes `tar -t`, `backup.sh` treats
+it as a success, logs that files changed while the uploads directory was
+archived, and lets the off-host copy and the rotation run. Busybox `tar`, a
+`tar` exit 2 or above, and an archive that fails `tar -t` stay failures.
+Dumps and archives are rotated separately with the same
 retention (max `KEEP_FILES`=10 files and `KEEP_DAYS`=10 days per kind), newest
 by modification time. The rotation listing is NUL-delimited from `find` to the
 delete, so file names containing spaces, tabs or newlines are rotated whole; a
 file whose modification time cannot be read is skipped, and `rm` only gets
-paths inside `BACKUP_DIR`.
+paths inside `BACKUP_DIR`. Rotation also still sweeps any `*.api_data.tar.gz`
+left on the host by an older `backup.sh`, so those archives age out on their own.
 
 Both settings are validated before the run starts. `KEEP_FILES` must be a
 positive integer and `KEEP_DAYS` a non-negative one (`KEEP_DAYS=0` is allowed
@@ -514,16 +515,16 @@ variable and show the value as given on stderr, and exit non-zero before it
 calls `docker`, creates `backups/` or deletes anything, so a typo in the cron
 environment can never turn rotation into a delete of the wrong files.
 
-The `api_data` archive needs the `api` container to be running, and so does
-`make deploy` (see [Production deploy](#production-deploy) for what to do when
-it is not).
+Neither file needs the `api` container: the dump reads the `postgres`
+container and the uploads archive reads `server/uploads` straight from the
+checkout, so a stopped `api` no longer blocks `make backup` or `make deploy`.
 
-Disk use: `backups/` needs about `KEEP_FILES` x (dump + uploads archive +
-`api_data` archive) of free space on the database host, and any failed run
+Disk use: `backups/` needs about `KEEP_FILES` x (dump + uploads archive)
+of free space on the database host, and any failed run
 pauses rotation, so a longer outage grows it further. With a large uploads
 directory lower `KEEP_FILES` (and `KEEP_DAYS`) or move the sets off the host.
 
-A restore needs all three files of one stamp: the attachment rows in the
+A restore needs both files of one stamp: the attachment rows in the
 database point at `/uploads/...`, and without the uploads archive every
 attachment answers 404.
 
@@ -567,8 +568,8 @@ and the variable name as a label, so it is not a hash of the key that could be
 used as one, two dumps of the same keys look unrelated, and a guess of the key
 costs an scrypt run per try (a short or typed key is still weaker than a random
 one: use a random key). The fingerprint lines travel with the dump, also off the
-host and in the dumps of `backups/pre-deploy/`; the three-file contract of
-`BACKUP_REMOTE_CMD`, the rotation and `make backup-freshness` are unchanged.
+host and in the dumps of `backups/pre-deploy/`; the `BACKUP_REMOTE_CMD` contract,
+the rotation and `make backup-freshness` are otherwise unchanged.
 
 The fingerprint is computed in the `api` container, where the server reads the
 keys, by a script that the backup streams into that container's `node`
@@ -577,13 +578,14 @@ keys never appear in a command line, a log or a file). If it cannot be computed
 (the `api` container is stopped or crash-looping, or `node` fails there), the
 valid dump is still published, the output says `no key fingerprint recorded in
 the dump` and why, and a restore of that dump reports its keys as not checked.
-`backup.sh` keeps its result for a stopped `api` container: it fails on the
-`api_data` archive and keeps the dump. `pre-deploy-backup.sh` still exits 0, so
+`backup.sh` no longer needs a running `api` container for its archives: the
+uploads archive is read from the host directory, so a stopped `api` costs only
+the key fingerprint, and the run still publishes the dump and the uploads
+archive and exits 0. `pre-deploy-backup.sh` still exits 0, so
 a deploy that repairs a broken `api` is not stopped by it. The one docker call
 runs under `timeout -k 5 30` (30 seconds, `KEY_FINGERPRINT_TIMEOUT` changes it),
 so an `api` container that does not answer holds either script at this call for
-about 35 seconds at most (the `api_data` archive of `backup.sh`, written after
-the dump, has no limit), and a call that runs out of time counts as a failure like any
+about 35 seconds at most, and a call that runs out of time counts as a failure like any
 other: the valid dump is published without lines, and the output says the call
 did not answer in time. On a host without a `timeout` command the fingerprint is
 skipped, with a line that says so, rather than called without a limit.
@@ -603,8 +605,8 @@ touches only the database. It keeps the newest `KEEP_PRE_DEPLOY` dumps
 itself. A failed dump exits non-zero with a `[backup] FATAL` line, and because
 `pre_update` runs before `git pull`, the deploy is aborted with nothing changed
 (no pull, no build, no rollback). Fix the cause (postgres container down, disk
-full), then redeploy. It does **not** archive the uploads directory or the
-`api_data` volume and does not copy off-host; those stay with the daily cron
+full), then redeploy. It does **not** archive the uploads directory and does not
+copy off-host; those stay with the daily cron
 below. Like every `pre_update` entry it comes from the pre-pull tree and
 config, so it first runs on the deploy after the one that ships it.
 `backup.sh`'s rotation (`find ... -mtime +KEEP_DAYS -delete` without a depth
@@ -613,7 +615,7 @@ limit) also reaches into `backups/pre-deploy/`, so pre-deploy dumps older than
 
 Installing the daily cron is therefore a required first-install step on every
 relay-deployed host, not an option: it is the only thing that takes the uploads
-and `api_data` archives and the off-host copy. Install it as a daily root cron
+archive and the off-host copy. Install it as a daily root cron
 in `/etc/cron.d/triologue-backup` (system crontab format, including the user
 field; adjust the path to where the repository is checked out on the host):
 
@@ -624,9 +626,9 @@ field; adjust the path to where the repository is checked out on the host):
 The cron entry above is silent on failure: if `pg_dump` starts erroring, or
 backups stop running altogether, nothing surfaces it.
 `scripts/check-backup-freshness.sh` (`make backup-freshness`) closes that
-gap: it checks the age of the newest `backups/*.sql`, `*.uploads.tar.gz` and
-`*.api_data.tar.gz` file against `MAX_AGE_HOURS` (default 48), fails when one
-of the three kinds is missing or its newest file is 0 bytes, and prints one
+gap: it checks the age of the newest `backups/*.sql` and
+`*.uploads.tar.gz` file against `MAX_AGE_HOURS` (default 48), fails when one
+of the two kinds is missing or its newest file is 0 bytes, and prints one
 `backup-freshness OK: ...` or `backup-freshness FAIL: ...` line, exiting 0 or
 1. It is still a passive alarm: run it on its own hourly cron entry appended
 to the same log the backup cron writes, and have a human or a log watcher
@@ -640,9 +642,9 @@ does not page or notify anyone by itself. A host that still runs a
 Backups under `backups/` live on the same disk as the database, so a lost host
 loses the restore points too. Set `BACKUP_REMOTE_CMD` in the environment of the
 backup cron to copy each finished set elsewhere. It is a shell command that
-runs once per run, after the three local files were published, as
-`sh -c "$BACKUP_REMOTE_CMD" backup-remote <sql> <uploads.tar.gz> <api_data.tar.gz>`:
-the command sees the three paths as `"$@"` and the stamp as `BACKUP_TS`. This
+runs once per run, after the two local files were published, as
+`sh -c "$BACKUP_REMOTE_CMD" backup-remote <sql> <uploads.tar.gz>`:
+the command sees the two paths as `"$@"` and the stamp as `BACKUP_TS`. This
 repository does not choose a provider. A `/etc/cron.d` file accepts
 `NAME=value` lines before the job line, but cron strips at most one pair of
 matching outer quotes from the value and does no other shell processing, so
@@ -665,7 +667,7 @@ and the script behaves as without the hook. The remote copy is not rotated by
 this script; prune it on the remote side. Use credentials that can only add
 files, so a compromised host cannot delete the off-host copies.
 
-The off-host copy holds the three files and, in the dump, the key fingerprints,
+The off-host copy holds the two files and, in the dump, the key fingerprints,
 never the keys. A restore on a replacement host needs the two keys as well, so
 keep them apart from these copies, see [The encryption keys are not in the
 backup](#the-encryption-keys-are-not-in-the-backup).
@@ -731,13 +733,9 @@ restores the database only. To restore the files of the same stamp
 # uploads: bind mount on the host, run from the repository root
 tar -C server/uploads -xzf backups/<stamp>.uploads.tar.gz
 chown -R 1000:1000 server/uploads   # the api runs as uid 1000; root-run tar keeps the archive's owners
-
-# api_data: stream into the running api container
-docker exec -i triologue-api tar -C /app/data -xzf - < backups/<stamp>.api_data.tar.gz
 ```
 
-The `api_data` extraction runs as the api's own user, so the files it writes
-belong to uid 1000 whatever the archive recorded. The `chown` after the uploads
+The `chown` after the uploads
 extraction is needed because tar run as root restores the owners stored in the
 archive, and archives taken before the api ran as uid 1000 hold root-owned
 entries, `./` included.
@@ -745,7 +743,7 @@ entries, `./` included.
 Extraction adds and overwrites files; it does not delete files that exist now
 but were not in the archive. On a fresh host, extract before the first user
 traffic. For an off-host copy, fetch the
-three files of one stamp back into `backups/` first.
+two files of one stamp back into `backups/` first.
 
 #### Key check at restore
 
@@ -840,7 +838,7 @@ Roll the code back to the commit that was live before the deploy first, or stop
 the `api` container: its entrypoint runs `prisma migrate deploy` on every
 start, so with the new code in place the next start would apply the migration
 that you just restored away from. The dump holds the database only; the
-uploads and `api_data` files come from the daily cron's set of the same day.
+uploads files come from the daily cron's set of the same day.
 
 Migrations normally apply through the api entrypoint, which runs
 `prisma migrate deploy` on every container start. `make migrate` (the dev
@@ -992,7 +990,7 @@ Because the volume is named, the logs survive an api container recreate (a
 `make update`, `make restart` or `make restart-api` keeps them), and a fresh
 host needs no `chown` (the volume starts empty and the api's `node` user creates
 the files). They are **not** part of a backup: `scripts/backup.sh` saves
-Postgres, the uploads and the `api_data` volume, never this one, so a restored host comes up with
+Postgres and the uploads, never this one, so a restored host comes up with
 no old logs.
 
 Read the live logs through the api container:

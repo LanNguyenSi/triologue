@@ -10,7 +10,7 @@
 #   make down        Stop all services (keeps data!)
 #   make local-env   Create/fix local .env (incl. JWT_SECRET and ENCRYPTION_KEY)
 #   make migrate     Run Prisma migrations in api container (stops on the first error; MIGRATE_RECOVERY=1 reruns the known-failed-migrations recovery)
-#   make backup      dump + uploads + api_data archives → backups/
+#   make backup      dump + uploads archive → backups/
 #   make restore     Restore a backup (newest, or FILE=...): api stopped, committed at the end
 #   make logs        Tail all logs
 #   make status      Wait for health and report (non-zero if not healthy)
@@ -121,7 +121,7 @@ restart-api: ## Restart only the api (postgres/redis keep running), force-recrea
 # ── Database ────────────────────────────────────────────────────────────────
 
 .PHONY: backup
-backup: ## Dump + uploads + api_data archives → backups/YYYYMMDD_HHMMSS.* (validated + rotated, see scripts/backup.sh)
+backup: ## Dump + uploads archive → backups/YYYYMMDD_HHMMSS.* (validated + rotated, see scripts/backup.sh)
 	@BACKUP_DIR="$(BACKUP_DIR)" ./scripts/backup.sh
 
 .PHONY: restore
@@ -129,8 +129,8 @@ restore: ## Restore a backup (newest backups/*.sql, or FILE=<path>): api stopped
 	@BACKUP_DIR="$(BACKUP_DIR)" FILE="$(FILE)" COMPOSE="$(COMPOSE)" ./scripts/restore.sh
 
 .PHONY: backup-list
-backup-list: ## List available backups (dumps, uploads and api_data archives)
-	@ls -lh "$(BACKUP_DIR)"/*.sql "$(BACKUP_DIR)"/*.uploads.tar.gz "$(BACKUP_DIR)"/*.api_data.tar.gz 2>/dev/null | grep . || echo "No backups found"
+backup-list: ## List available backups (dumps and uploads archives)
+	@ls -lh "$(BACKUP_DIR)"/*.sql "$(BACKUP_DIR)"/*.uploads.tar.gz 2>/dev/null | grep . || echo "No backups found"
 
 .PHONY: backup-freshness
 backup-freshness: ## Alarm if the newest backup is stale or empty (see scripts/check-backup-freshness.sh)
