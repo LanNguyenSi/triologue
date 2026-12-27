@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-27T08:14:22Z, re-verified after the frontend service runs without root Re-stamped: bootstrap-seed-and-default-identities.md.
+
 - 2026-12-27T08:03:16Z, re-verified after the seed-only variables left the server environment and compose requires the database password Re-stamped: auth-and-authz-boundaries.md, bootstrap-seed-and-default-identities.md, prisma-data-model-invariants.md, secrets-and-encryption-keys.md.
 
 - 2026-12-27T07:52:41Z, re-verified after the backup dropped the api_data archive and volume Re-stamped: auth-and-authz-boundaries.md, bootstrap-seed-and-default-identities.md, prisma-data-model-invariants.md, secrets-and-encryption-keys.md, self-delete-data-retention.md.
