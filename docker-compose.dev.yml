@@ -129,6 +129,11 @@ services:
         # Baked into the client bundle at build time; empty keeps client Sentry off.
         VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     container_name: triologue-dev-frontend
+    # Unprivileged runtime: the Dockerfile ends with USER nginx, port 80 needs no
+    # capability in a container, and nothing nginx execs may regain any. The
+    # mounted config must be readable for uid 101.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "127.0.0.1:3000:80"
     volumes:

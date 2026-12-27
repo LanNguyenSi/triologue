@@ -166,6 +166,11 @@ services:
         # Baked into the client bundle at build time; empty keeps client Sentry off.
         VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     container_name: triologue-frontend
+    # Unprivileged runtime: the Dockerfile ends with USER nginx, port 80 needs no
+    # capability in a container, and nothing nginx execs may regain any. The
+    # mounted config must be readable for uid 101.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # No port mapping - Traefik handles SSL termination
     volumes:
       - ./nginx/traefik.conf:/etc/nginx/conf.d/default.conf:ro
