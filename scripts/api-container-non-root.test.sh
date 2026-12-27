@@ -278,12 +278,14 @@ fi
 # directory the caller cannot write must stop it with exit 1 and a FATAL line
 # that names the directory and, for the log directory, the api_logs volume. Not
 # run as root: root writes to a 555 directory. A foreign owner cannot be set
-# without root either, so only the unwritable case is covered.
+# without root either, so only the unwritable case is covered. The tree holds
+# only the directories the entrypoint checks, so an entrypoint that asked for
+# another one would fail the writable case on a missing directory.
 
 entrypoint_run() { # entrypoint_run <case name> <directory to make unwritable or "none">
   local name="$1" locked="$2" tree script
   tree="$WORKDIR/ep-$name"
-  mkdir -p "$tree/uploads" "$tree/data" "$tree/logs"
+  mkdir -p "$tree/uploads" "$tree/logs"
   if [ "$locked" != "none" ]; then chmod 555 "$tree/$locked"; fi
   script="$WORKDIR/ep-$name.sh"
   if [ "$(grep -c '^echo "Waiting for database..."$' "$ROOT/server/entrypoint.sh")" -ne 1 ]; then

@@ -558,15 +558,17 @@ TAREOF
 # exit 1 for hard errors, so those still fail the run. One table, one row per
 # combination of (tar kind, exit code, archive readable?). Each row runs with
 # two old uploads sets seeded, KEEP_FILES=1 and an off-host hook, so an accepted
-# archive shows up as rotation having run (old seeds gone) and the hook having
-# been called once; a refused one keeps the seeds and never calls the hook.
+# archive shows up as the hook having been called once and rotation having run
+# afterwards (both seeded old uploads archives gone); a refused one keeps both
+# seeds and calls neither. The last column is the changed-files note the run
+# must log: 1 only for the accepted GNU exit 1, 0 for every other row.
 {
   ok=1
   detail=""
   real_tar="$(command -v tar)"
   i=0
-  # row: label | gnu|other | rc | valid(1/0) | accept|refuse
-  while IFS='|' read -r label kind rc valid want; do
+  # row: label | gnu|other | rc | valid(1/0) | accept|refuse | changed-note(1/0)
+  while IFS='|' read -r label kind rc valid want note; do
     i=$((i + 1))
     [ -n "$label" ] || continue
     case "$kind" in
@@ -605,28 +607,24 @@ TAREOF
     tmp_count=$(count_files "$d" '.*.tmp')
     hook_called=0; [ -e "$hook_marker" ] && hook_called=1
     changed_note=0; grep -q 'files changed while the uploads directory was archived' "$WORKDIR/run_r$i.log" && changed_note=1
+    old_up=$(find "$d" -maxdepth 1 -name '2020*.uploads.tar.gz' | wc -l | tr -d ' ')
     if [ "$want" = accept ]; then
-      { [ "$rc" -eq 0 ] && [ "$up_new" -eq 1 ] && [ "$tmp_count" -eq 0 ] && [ "$hook_called" -eq 1 ]; } \
-        || { ok=0; detail="$detail [$label rc=$rc up_new=$up_new tmp=$tmp_count hook=$hook_called]"; }
+      { [ "$rc" -eq 0 ] && [ "$up_new" -eq 1 ] && [ "$tmp_count" -eq 0 ] && [ "$hook_called" -eq 1 ] && [ "$old_up" -eq 0 ]; } \
+        || { ok=0; detail="$detail [$label rc=$rc up_new=$up_new tmp=$tmp_count hook=$hook_called old_up=$old_up]"; }
     else
-      { [ "$rc" -eq 1 ] && [ "$up_new" -eq 0 ] && [ "$tmp_count" -eq 0 ] && [ "$hook_called" -eq 0 ]; } \
-        || { ok=0; detail="$detail [$label rc=$rc up_new=$up_new tmp=$tmp_count hook=$hook_called]"; }
+      { [ "$rc" -eq 1 ] && [ "$up_new" -eq 0 ] && [ "$tmp_count" -eq 0 ] && [ "$hook_called" -eq 0 ] && [ "$old_up" -eq 2 ]; } \
+        || { ok=0; detail="$detail [$label rc=$rc up_new=$up_new tmp=$tmp_count hook=$hook_called old_up=$old_up]"; }
+    fi
+    if [ "$changed_note" -ne "$note" ]; then
+      ok=0; detail="$detail [$label changed-note=$changed_note want=$note]"
     fi
   done <<'ROWS'
-gnu exit 1 readable archive|gnu|1|1|accept
-gnu exit 1 unreadable archive|gnu|1|0|refuse
-gnu exit 2 readable archive|gnu|2|1|refuse
-busybox exit 1 readable archive|other|1|1|refuse
-busybox exit 0 readable archive|other|0|1|accept
+gnu exit 1 readable archive|gnu|1|1|accept|1
+gnu exit 1 unreadable archive|gnu|1|0|refuse|0
+gnu exit 2 readable archive|gnu|2|1|refuse|0
+busybox exit 1 readable archive|other|1|1|refuse|0
+busybox exit 0 readable archive|other|0|1|accept|0
 ROWS
-  # The changed-file note: present only when GNU tar exited 1 and the archive
-  # was accepted, and absent for a busybox exit 0 success.
-  if ! grep -q 'files changed while the uploads directory was archived' "$WORKDIR/run_r1.log"; then
-    ok=0; detail="$detail [no-changed-note-for-gnu-exit1]"
-  fi
-  if grep -q 'files changed while the uploads directory was archived' "$WORKDIR/run_r5.log"; then
-    ok=0; detail="$detail [changed-note-for-busybox-exit0]"
-  fi
   if [ "$ok" -eq 1 ]; then
     pass "(r) uploads archive: GNU tar exit 1 published with a changed-files note; exit 2 and a non-GNU exit 1 refused"
   else
