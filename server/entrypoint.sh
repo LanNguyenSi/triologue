@@ -38,5 +38,11 @@ npx prisma migrate deploy
 echo "Running seed..."
 npx ts-node prisma/seed.ts
 
+# Only the seed reads these: keeps them out of the environment of the server and its
+# children. Code in the container can still read them from /proc/1/environ.
+unset ADMIN_USERNAME ADMIN_PASSWORD ADMIN_DISPLAY_NAME
+unset ICE_WEBHOOK_URL LAVA_WEBHOOK_URL
+unset AGENT_TASKS_MCP_TOKEN AGENT_TASKS_MCP_URL
+
 echo "Starting server..."
 exec node dist/index.js

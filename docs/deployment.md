@@ -173,6 +173,8 @@ hardcodes `DATABASE_URL` to that service and the `api` service `depends_on`
 it; an external database needs a compose override of both), a `.env` with
 secrets (`POSTGRES_PASSWORD`, `ENCRYPTION_KEY`, `JWT_SECRET`) and the admin
 login (`ADMIN_USERNAME`, `ADMIN_PASSWORD`, see [First start](#first-start)).
+While `POSTGRES_PASSWORD` is unset or empty, every compose command for either
+compose file, also `down` and `ps`, stops with an error that names it and `.env`.
 For TLS termination alternatives (Caddy, nginx, Cloudflare Tunnel) see
 [HTTPS / TLS setup](HTTPS-SETUP.md).
 
@@ -314,6 +316,10 @@ whatever is missing:
 - when `AGENT_TASKS_MCP_TOKEN` is set, an `agent-tasks` MCP connection to
   `AGENT_TASKS_MCP_URL`.
 
+After the seed the entrypoint removes the variables only the seed reads before
+it starts the server; the container's own environment keeps them, see
+[Seed-only variables](environment.md#seed-only-variables).
+
 The seed never changes the password of an existing user, so changing
 `ADMIN_PASSWORD` in `.env` after the first start has no effect; use
 **Settings → Change Password** instead. Once the admin exists, a weak
@@ -324,7 +330,7 @@ admin. "The admin exists" means the user named `ADMIN_USERNAME` exists: if you
 change `ADMIN_USERNAME`, or that user is deleted (the admin has no exemption
 from `DELETE /api/auth/me`), the next start creates the admin again and refuses an
 unset or weak `ADMIN_PASSWORD` as on a fresh database, so keep a strong value
-set in `.env`. The server also logs one warning at startup, without
+in `.env` or set one again before either happens. The server also logs one warning at startup, without
 the value, while the database password in `DATABASE_URL` or `POSTGRES_PASSWORD`
 is still an example value from `.env.example` or `server/.env.example`; it does
 not refuse to start. On every start it sets the admin flag
