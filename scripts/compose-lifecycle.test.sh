@@ -453,7 +453,7 @@ const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm,
 
 const seedText = strip(fs.readFileSync("prisma/seed.ts", "utf8"));
 const wanted = new Map(); // src file -> names the seed imports from it
-for (const m of seedText.matchAll(/^import\s+([^;"]*?)\s+from\s+"(\.[^"]*)";/gm)) {
+for (const m of seedText.matchAll(/^import\s+([^;"']*?)\s+from\s+["'](\.[^"']*)["']/gm)) {
   const named = /^\{([\s\S]*)\}$/.exec(m[1]);
   if (!named) die(`seed.ts: cannot follow the import of ${m[2]}`);
   const names = named[1].split(",").map((n) => n.trim()).filter((n) => n && !n.startsWith("type "));
@@ -491,7 +491,7 @@ for (const [file, names] of wanted) {
 function reads(text, where, strict) {
   const found = new Set();
   for (const m of text.matchAll(/\benv(?:\.|\[["'])([A-Z][A-Z0-9_]*)/g)) found.add(m[1]);
-  for (const m of text.matchAll(/[A-Za-z]Env: "([A-Z][A-Z0-9_]*)"/g)) found.add(m[1]);
+  for (const m of text.matchAll(/[A-Za-z]Env: ["']([A-Z][A-Z0-9_]*)["']/g)) found.add(m[1]);
   if (strict) {
     const rest = text.replace(/\benv\[["'][A-Z0-9_]+["']\]/g, "").replace(/process\.env\[agentDef\.webhookUrlEnv\]/g, "");
     if (/\benv\[/.test(rest) || /\}\s*=\s*(?:process\.)?env\b/.test(rest)) die(`${where}: a read of the environment this check cannot name`);
