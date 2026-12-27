@@ -238,18 +238,22 @@ What this asks of a host or an override:
   files do not use it. If you mount it, publish port 443 yourself and mount the
   certificate and key at the paths it names, readable for uid or gid 101.
   certbot by default leaves the private key readable for root only, and nginx
-  then stops at start until you grant access. For a certbot tree on the host, where `live/` holds
-  links into `archive/`:
+  then stops at start. Keep copies of the two files that uid 101 owns in a
+  directory of their own (as root):
 
   ```bash
-  chgrp -R 101 /etc/letsencrypt/live /etc/letsencrypt/archive
-  chmod -R g+rX /etc/letsencrypt/live /etc/letsencrypt/archive
+  install -d -o 101 -g 101 -m 500 /etc/triologue-tls
+  install -o 101 -g 101 -m 400 \
+    /etc/letsencrypt/live/opentriologue.ai/fullchain.pem \
+    /etc/letsencrypt/live/opentriologue.ai/privkey.pem \
+    /etc/triologue-tls/
   ```
 
-  A renewal writes new files: check the access again (a certbot deploy hook can
-  repeat the two commands), then reload nginx
-  (`docker compose exec frontend nginx -s reload`).
-  Mounting copies of the two files that uid 101 owns works as well.
+  Mount `/etc/triologue-tls` read-only at
+  `/etc/letsencrypt/live/opentriologue.ai`: the directory, not the two files,
+  because a single-file mount keeps showing the replaced file. A certbot deploy
+  hook refreshes the copies with the second command after a renewal and then
+  reloads nginx (`docker compose exec frontend nginx -s reload`).
 
 `scripts/nginx-behaviour.docker-test.sh` checks the user, the dropped
 capabilities, a reload and a clean stop in a real container.

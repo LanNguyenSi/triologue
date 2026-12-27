@@ -2,7 +2,7 @@
 # Behavioural test of the four nginx proxy configs against a real nginx.
 # scripts/nginx-configs.test.sh checks the configs structurally (fast, no
 # daemon); this script runs each one in the final stage of client/Dockerfile
-# (built here without the client bundle) and proves these invariants at runtime:
+# (the client bundle replaced by a stub) and proves these invariants at runtime:
 #   1. a 10 MB body to /api/ is let through and a 13 MB body gets 413
 #      (client_max_body_size 12m in location ^~ /api/),
 #   2. GET and POST /api/files/<x> with a secret in the query never put the
@@ -26,8 +26,9 @@
 #      client/nginx.default.conf (no security headers, no gateway) is held to
 #      the /socket.io/ assertions alone.
 # All four configs, a fourth invariant: every process in the container, master
-# and workers, runs as uid 101 with no capability and no way to gain one, a
-# reload replaces the workers, and a stop ends with exit code 0.
+# and workers, runs as uid 101 with no capability (effective or in the bounding
+# set) and no way to gain one, the files the image copies from the build stage
+# are served, a reload replaces the workers, and a stop ends with exit code 0.
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test, started with the flags the compose
@@ -228,6 +229,18 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   req() { docker exec "$ngx" "${curl_base[@]}" "$@" || true; }
   status() { req -o /dev/null -w '%{http_code}' "$@"; }
 
+  # The bundle the image copied from its build stage is served to the image's
+  # user. Checked before any fixture below overwrites a file of it.
+  local served spath_want
+  for spath_want in "/index.html STUB-SHELL" "/assets/stub-bundle.js STUB-BUNDLE"; do
+    served="$(req "$scheme://127.0.0.1${spath_want% *}")"
+    if [ "$served" = "${spath_want#* }" ]; then
+      pass "GET ${spath_want% *} serves the copied bundle"
+    else
+      fail "GET ${spath_want% *} does not serve the copied bundle (got: $(printf '%s' "$served" | tr '\n' '|'))"
+    fi
+  done
+
   # 1. Body limit.
   code="$(status -X POST --data-binary @/tmp/b10m "$scheme://127.0.0.1/api/x")"
   if [ "$code" = 200 ]; then pass "10 MB POST /api/x -> $code"; else fail "10 MB POST /api/x -> $code (want 200)"; fi
@@ -367,16 +380,17 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
 }
 
 # One line per process of the container: pid, uid (all four ids), effective
-# capabilities, NoNewPrivs, command line. The listing shell runs as the
-# image's user too.
+# capabilities, capability bounding set, NoNewPrivs, command line. The listing
+# shell runs as the image's user too.
 processes() {
   docker exec "$1" sh -c 'for d in /proc/[0-9]*; do
     [ -r "$d/status" ] || continue
     awk -v pid="${d#/proc/}" -v cmd="$(tr "\000\n" "  " < "$d/cmdline" 2> /dev/null)" \
       "/^Uid:/ { uid = \$2 \",\" \$3 \",\" \$4 \",\" \$5 }
        /^CapEff:/ { cap = \$2 }
+       /^CapBnd:/ { bnd = \$2 }
        /^NoNewPrivs:/ { nnp = \$2 }
-       END { if (uid != \"\") print pid, uid, cap, nnp, cmd }" "$d/status" 2> /dev/null
+       END { if (uid != \"\") print pid, uid, cap, bnd, nnp, cmd }" "$d/status" 2> /dev/null
   done' || true
 }
 worker_pids() { processes "$1" | grep 'nginx: worker process' | awk '{print $1}' | sort -n | tr '\n' ' '; }
@@ -385,12 +399,12 @@ worker_pids() { processes "$1" | grep 'nginx: worker process' | awk '{print $1}'
 check_runtime() { # check_runtime <container> <scheme>
   local ngx="$1" scheme="$2" procs bad before after i code exit_code
   procs="$(processes "$ngx")"
-  bad="$(printf '%s\n' "$procs" | awk '$2 != "101,101,101,101" || $3 !~ /^0+$/ || $4 != 1')"
+  bad="$(printf '%s\n' "$procs" | awk '$2 != "101,101,101,101" || $3 !~ /^0+$/ || $4 !~ /^0+$/ || $5 != 1')"
   if grep -q '^1 .*nginx: master process' <<< "$procs" \
     && grep -q 'nginx: worker process' <<< "$procs" && [ -z "$bad" ]; then
     pass "master (pid 1) and workers run as uid 101 without capabilities, no-new-privileges"
   else
-    fail "not every process runs unprivileged (pid uid CapEff NoNewPrivs cmd): $(printf '%s' "$procs" | tr '\n' '|')"
+    fail "not every process runs unprivileged (pid uid CapEff CapBnd NoNewPrivs cmd): $(printf '%s' "$procs" | tr '\n' '|')"
   fi
 
   before="$(worker_pids "$ngx")"
@@ -425,11 +439,15 @@ check_runtime() { # check_runtime <container> <scheme>
   fi
 }
 
-# The image under test: the final stage of client/Dockerfile with every
-# instruction except the copy of the client bundle, which would need the whole
-# npm build and changes nothing about how nginx runs.
-awk '$1 == "FROM" { stage = "" } { stage = stage $0 "\n" } END { printf "%s", stage }' \
-  "$REPO_ROOT/client/Dockerfile" | sed '/^COPY --from=builder /d' > "$WORK/Dockerfile"
+# The image under test: the final stage of client/Dockerfile, unchanged, behind
+# a stub stage named builder. The stub stands in for the npm build and provides
+# /app/dist with an index.html and one asset.
+{
+  printf 'FROM %s AS builder\n' "$IMAGE"
+  printf 'RUN mkdir -p /app/dist/assets && echo STUB-SHELL > /app/dist/index.html && echo STUB-BUNDLE > /app/dist/assets/stub-bundle.js\n'
+  awk '$1 == "FROM" { stage = "" } { stage = stage $0 "\n" } END { printf "%s", stage }' \
+    "$REPO_ROOT/client/Dockerfile"
+} > "$WORK/Dockerfile"
 # The build context holds the baked default config with mode 0600, as a checkout
 # under umask 077 would have it: the image must make it readable by itself.
 mkdir "$WORK/context"

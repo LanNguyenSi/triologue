@@ -286,20 +286,27 @@ control prod-logs-unmounted docker-compose.yml '/^      - api_logs:\/app\/logs$/
 
 # A compose build.target names the stage that runs: a target stage without USER
 # must fail even when the last stage of the file has one.
-mut_tree target-stage
-printf '\nFROM node:22-slim AS other\nFROM other AS last\nUSER node\n' >> "$WORKDIR/target-stage/server/Dockerfile"
-sed -E 's|^(      context: ./server)$|\1\n      target: other|' "$ROOT/docker-compose.yml" > "$WORKDIR/target-stage/docker-compose.yml"
-if ! grep -q '^      target: other$' "$WORKDIR/target-stage/docker-compose.yml"; then
-  echo "ERROR: control target-stage: the mutation changed nothing" >&2
-  exit 2
-fi
-if out="$(check "$WORKDIR/target-stage" 2>&1)"; then
-  fail "control: target-stage passed the check"
-elif printf '%s\n' "$out" | grep -qF 'stage other): no USER'; then
-  pass "control: target-stage fails with 'stage other): no USER'"
-else
-  fail "control: target-stage failed, but not with 'stage other): no USER': $out"
-fi
+target_control() { # target_control <name> <context> <target> <Dockerfile text to append> <expected text>
+  local name="$1" context="$2" target="$3" append="$4" want="$5" tree out
+  tree="$WORKDIR/$name"
+  mut_tree "$name"
+  printf '%b' "$append" >> "$tree/$context/Dockerfile"
+  sed -E "s|^(      context: \./$context)$|\1\n      target: $target|" "$ROOT/docker-compose.yml" > "$tree/docker-compose.yml"
+  if ! grep -q "^      target: $target$" "$tree/docker-compose.yml"; then
+    echo "ERROR: control $name: the mutation changed nothing" >&2
+    exit 2
+  fi
+  if out="$(check "$tree" 2>&1)"; then
+    fail "control: $name passed the check"
+  elif printf '%s\n' "$out" | grep -qF "$want"; then
+    pass "control: $name fails with '$want'"
+  else
+    fail "control: $name failed, but not with '$want': $out"
+  fi
+}
+target_control target-stage server other '\nFROM node:22-slim AS other\nFROM other AS last\nUSER node\n' 'server/Dockerfile (stage other): no USER'
+# The frontend's build stage sets no USER.
+target_control frontend-target-stage client builder '' 'client/Dockerfile (stage builder): no USER'
 
 # ── The entrypoint's writability refusal ─────────────────────────────────────
 #

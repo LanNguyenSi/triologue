@@ -35,9 +35,11 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 # directory (nginx's temp paths) belongs to root. The default config is made
 # readable for that user whatever its mode was in the build context. Port 80
 # needs no capability: Docker sets net.ipv4.ip_unprivileged_port_start=0 in the
-# container. The grep fails the build if the base nginx.conf changed shape.
+# container. The greps fail the build if the base nginx.conf changed shape so
+# that the pid line was not replaced or a user line is left.
 RUN sed -i -e '/^user[[:space:]]/d' -e 's|^pid[[:space:]].*|pid /tmp/nginx.pid;|' /etc/nginx/nginx.conf \
   && grep -qx 'pid /tmp/nginx.pid;' /etc/nginx/nginx.conf \
+  && ! grep -q '^user[[:space:]]' /etc/nginx/nginx.conf \
   && chown -R nginx:nginx /var/cache/nginx \
   && chmod 644 /etc/nginx/conf.d/default.conf
 USER nginx
