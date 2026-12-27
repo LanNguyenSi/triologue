@@ -39,7 +39,7 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 # that the pid line was not replaced or a user line is left.
 RUN sed -i -e '/^user[[:space:]]/d' -e 's|^pid[[:space:]].*|pid /tmp/nginx.pid;|' /etc/nginx/nginx.conf \
   && grep -qx 'pid /tmp/nginx.pid;' /etc/nginx/nginx.conf \
-  && ! grep -q '^user[[:space:]]' /etc/nginx/nginx.conf \
+  && ! grep -Eq '^[[:space:]]*user[[:space:]]' /etc/nginx/nginx.conf \
   && chown -R nginx:nginx /var/cache/nginx \
   && chmod 644 /etc/nginx/conf.d/default.conf
 USER nginx

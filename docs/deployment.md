@@ -253,7 +253,8 @@ What this asks of a host or an override:
   `/etc/letsencrypt/live/opentriologue.ai`: the directory, not the two files,
   because a single-file mount keeps showing the replaced file. A certbot deploy
   hook refreshes the copies with the second command after a renewal and then
-  reloads nginx (`docker compose exec frontend nginx -s reload`).
+  reloads nginx (`docker exec triologue-frontend nginx -s reload`, which works from
+  any directory).
 
 `scripts/nginx-behaviour.docker-test.sh` checks the user, the dropped
 capabilities, a reload and a clean stop in a real container.
