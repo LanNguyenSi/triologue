@@ -252,9 +252,10 @@ only. A later or stale write that names the id again is not prevented.
   is logged and never fails the request. Files of rows that stay (see Kept) are
   not unlinked, and a file uploaded into one of the user's projects in the
   instant between the URL collection and the commit is left on disk.
-- **Backups.** `scripts/backup.sh` rotates dumps and the two file archives
-  (`*.uploads.tar.gz`, `*.api_data.tar.gz`) by count and age with the
-  defaults in the script; a dump taken before the deletion still contains the
+- **Backups.** `scripts/backup.sh` rotates dumps and the uploads archive
+  (`*.uploads.tar.gz`) by count and age with the
+  defaults in the script (it still sweeps any `*.api_data.tar.gz` an older
+  version left behind, so those age out); a dump taken before the deletion still contains the
   user, and an uploads archive taken before it still contains the files of the
   deleted attachments. When `BACKUP_REMOTE_CMD` is set, copies of these files
   also sit off-host, outside the script's rotation. Relay deploys also write

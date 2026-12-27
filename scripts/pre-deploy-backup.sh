@@ -6,7 +6,7 @@
 # therefore does one thing: it dumps Postgres through the docker socket before
 # a deploy changes anything, because the api container's entrypoint runs
 # `prisma migrate deploy` on start and a migration touches only the database.
-# The uploads and api_data archives, the rotation of the cron sets and the
+# The uploads archive, the rotation of the cron sets and the
 # off-host copy stay with scripts/backup.sh and its daily cron.
 #
 # The dump goes to <repo>/backups/pre-deploy/<UTC stamp>.sql (BACKUP_DIR

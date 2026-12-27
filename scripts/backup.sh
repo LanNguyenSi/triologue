@@ -1,29 +1,34 @@
 #!/usr/bin/env bash
-# Backup for triologue: Postgres dump plus the uploads directory and the
-# api_data volume, safe against partial files.
+# Backup for triologue: Postgres dump plus the uploads directory, safe against
+# partial files.
 #
 # Dumps into a hidden temp file first and only publishes a validated dump,
 # so a failed run never leaves a truncated or 0-byte .sql in backups/
 # (root cause of the single empty dump from 2026-04-08: the Makefile's
 # shell redirect created the file before pg_dump ran, then pg_dump failed).
-# The two file archives follow the same rule and are written next to the dump
+# The uploads archive follows the same rule and is written next to the dump
 # with the same timestamp:
 #   <ts>.sql                 pg_dump
 #   <ts>.uploads.tar.gz      the uploads directory (host bind mount)
-#   <ts>.api_data.tar.gz     /app/data of the api container (api_data volume)
 # The dump ends with comment lines that hold a salted fingerprint of
 # ENCRYPTION_KEY and INTEGRATION_ENCRYPTION_KEY (never a key), computed in the
 # api container (scripts/dump-key-fingerprint.sh): scripts/restore.sh compares
 # them with the keys of the installation it restores into. A fingerprint that
-# cannot be computed is reported and does not stop the run.
-# If either archive fails the script exits non-zero (the dump, if valid, is
-# still kept), skips the off-host copy and skips rotation, so a broken set
-# never pushes a complete older set out.
+# cannot be computed is reported and does not stop the run. Nothing else needs
+# the api container to be running.
+# If the uploads archive fails the script exits non-zero (the dump, if valid,
+# is still kept), skips the off-host copy and skips rotation, so a broken set
+# never pushes a complete older set out. A file that changes, appears or
+# vanishes while the uploads directory is being read is not such a failure:
+# GNU tar signals it with exit 1, and once the archive passes `tar -tzf` it is
+# published and the run logs that files changed during archiving. Exit 2 or
+# above, and any non-zero exit of a tar that is not GNU tar (busybox and
+# bsdtar reuse those codes for real errors), still fail the run.
 #
 # Optional off-host copy: set BACKUP_REMOTE_CMD to a shell command. After a
 # fully successful local set it runs once as `sh -c "$BACKUP_REMOTE_CMD"
-# backup-remote <sql> <uploads.tar.gz> <api_data.tar.gz>`, so the command sees
-# the three paths as "$@" (and BACKUP_TS in its environment), for example
+# backup-remote <sql> <uploads.tar.gz>`, so the command sees the two paths as
+# "$@" (and BACKUP_TS in its environment), for example
 #   BACKUP_REMOTE_CMD='scp "$@" backup@backup-host:/srv/triologue/'
 # A non-zero exit of the command fails the run and skips rotation. Unset or
 # empty: no off-host copy and rotation as before.
@@ -71,7 +76,6 @@ KEEP_FILES="${KEEP_FILES:-10}"
 KEEP_DAYS="${KEEP_DAYS:-10}"
 UPLOADS_DIR="${UPLOADS_DIR:-$(cd "$(dirname "$0")/.." && pwd)/server/uploads}"
 API_CONTAINER="${API_CONTAINER:-triologue-api}"
-API_DATA_PATH="${API_DATA_PATH:-/app/data}"
 BACKUP_REMOTE_CMD="${BACKUP_REMOTE_CMD:-}"
 
 # Retention settings are validated before anything is written or deleted: a
@@ -121,12 +125,10 @@ tmp="$BACKUP_DIR/.$ts.$$.sql.tmp"
 out="$BACKUP_DIR/$ts.sql"
 uploads_tmp="$BACKUP_DIR/.$ts.$$.uploads.tar.gz.tmp"
 uploads_out="$BACKUP_DIR/$ts.uploads.tar.gz"
-data_tmp="$BACKUP_DIR/.$ts.$$.api_data.tar.gz.tmp"
-data_out="$BACKUP_DIR/$ts.api_data.tar.gz"
 
 fp_tmp="$BACKUP_DIR/.$ts.$$.fp.sql.tmp"
 
-cleanup() { rm -f "$tmp" "$fp_tmp" "$uploads_tmp" "$data_tmp"; }
+cleanup() { rm -f "$tmp" "$fp_tmp" "$uploads_tmp"; }
 trap cleanup EXIT
 
 docker exec "$PG_CONTAINER" pg_dump --clean --if-exists -U "$PG_USER" "$PG_DB" > "$tmp"
@@ -164,38 +166,64 @@ size=$(wc -c < "$tmp" | tr -d ' ')
 mv "$tmp" "$out"
 echo "backup: wrote $out ($size bytes)"
 
-# File archives. Each is written to a temp file, checked with tar -t and only
-# then published; a failure is remembered (failed=1) so the other archive is
-# still attempted, and the run exits non-zero at the end.
+# File archives. The uploads archive is written to a temp file, checked with
+# tar -t and only then published; a failure is remembered (failed=1) so the
+# run still reaches its end and exits non-zero there.
 failed=0
 
-if [ -d "$UPLOADS_DIR" ] \
-  && tar -C "$UPLOADS_DIR" -czf "$uploads_tmp" . \
-  && tar -tzf "$uploads_tmp" > /dev/null; then
-  mv "$uploads_tmp" "$uploads_out"
-  echo "backup: wrote $uploads_out ($(wc -c < "$uploads_out" | tr -d ' ') bytes)"
-else
+# GNU tar exits 1 when a file changed, appeared or vanished while the archive
+# was being read: what it wrote is a complete archive of everything it could
+# read and `tar -t` reads it back, so for a live uploads directory that code
+# is a warning, not a failure. Exit 2 or above is a real error (an unreadable
+# file, a full disk). busybox tar and bsdtar reuse exit 1 for hard errors, so
+# only GNU tar's exit 1 is forgiven, and the archive is still validated with
+# `tar -tzf` before it is published either way. The tar exit code is captured
+# into a variable rather than tested in an `&&` chain, so set -e cannot
+# swallow it.
+tar_is_gnu() {
+  # grep without -q so it reads the whole banner (no early exit to race the
+  # pipe's exit status under pipefail); the function returns grep's verdict.
+  tar --version 2>/dev/null | grep -i 'GNU tar' > /dev/null
+}
+
+if [ ! -d "$UPLOADS_DIR" ]; then
   echo "backup: uploads archive of $UPLOADS_DIR failed, refusing to keep it" >&2
   rm -f "$uploads_tmp"
   failed=1
-fi
-
-# The api_data volume is read through the running api container (fixed
-# container_name in docker-compose.yml), so the compose project prefix of the
-# volume name does not matter.
-if docker exec "$API_CONTAINER" tar -C "$API_DATA_PATH" -czf - . > "$data_tmp" \
-  && tar -tzf "$data_tmp" > /dev/null; then
-  mv "$data_tmp" "$data_out"
-  echo "backup: wrote $data_out ($(wc -c < "$data_out" | tr -d ' ') bytes)"
 else
-  echo "backup: api_data archive from $API_CONTAINER:$API_DATA_PATH failed, refusing to keep it" >&2
-  rm -f "$data_tmp"
-  failed=1
+  uploads_rc=0
+  tar -C "$UPLOADS_DIR" -czf "$uploads_tmp" . || uploads_rc=$?
+  uploads_ok=0
+  uploads_changed=0
+  case "$uploads_rc" in
+    0)
+      if tar -tzf "$uploads_tmp" > /dev/null; then uploads_ok=1; fi
+      ;;
+    1)
+      if tar_is_gnu && tar -tzf "$uploads_tmp" > /dev/null; then
+        uploads_ok=1
+        uploads_changed=1
+      fi
+      ;;
+  esac
+  if [ "$uploads_ok" -eq 1 ]; then
+    mv "$uploads_tmp" "$uploads_out"
+    size_up="$(wc -c < "$uploads_out" | tr -d ' ')"
+    if [ "$uploads_changed" -eq 1 ]; then
+      echo "backup: wrote $uploads_out ($size_up bytes); files changed while the uploads directory was archived"
+    else
+      echo "backup: wrote $uploads_out ($size_up bytes)"
+    fi
+  else
+    echo "backup: uploads archive of $UPLOADS_DIR failed, refusing to keep it" >&2
+    rm -f "$uploads_tmp"
+    failed=1
+  fi
 fi
 
 # Off-host copy only after a complete local set.
 if [ "$failed" -eq 0 ] && [ -n "$BACKUP_REMOTE_CMD" ]; then
-  if BACKUP_TS="$ts" sh -c "$BACKUP_REMOTE_CMD" backup-remote "$out" "$uploads_out" "$data_out"; then
+  if BACKUP_TS="$ts" sh -c "$BACKUP_REMOTE_CMD" backup-remote "$out" "$uploads_out"; then
     echo "backup: off-host copy done"
   else
     echo "backup: off-host copy command failed" >&2
@@ -252,6 +280,11 @@ rotate() {
 }
 rotate '*.sql'
 rotate '*.uploads.tar.gz'
+# The api_data archive is no longer written (the api_data volume is gone), but
+# hosts updated from an earlier release still have *.api_data.tar.gz files in
+# backups/; keep rotating them so they age out under KEEP_DAYS and are dropped
+# by KEEP_FILES. This line can go once every host has run past KEEP_DAYS days
+# of new backups and no old api_data archive is left.
 rotate '*.api_data.tar.gz'
 # Count NUL terminators, not lines (a name may contain a newline), and do not
 # let a find error (a symlink loop named *.sql) fail an otherwise good run.

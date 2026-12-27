@@ -226,13 +226,13 @@ control() {
 control no-user server/Dockerfile '/^USER node$/d' '^USER node$' 'no USER directive'
 control user-root server/Dockerfile 's/^USER node$/USER root/' '^USER node$' 'runs as root'
 control user-root-group server/Dockerfile 's/^USER node$/USER 1000:0/' '^USER node$' 'root group'
-control chmod-777 server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 777 /app/data|' '^RUN mkdir -p ' 'chmod 777 makes'
-control chmod-1777 server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 1777 /app/data|' '^RUN mkdir -p ' 'chmod 1777 makes'
-control chmod-666 server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 666 /app/data|' '^RUN mkdir -p ' 'chmod 666 makes'
-control chmod-plus-w server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod +w /app/data|' '^RUN mkdir -p ' 'chmod +w makes'
-control chmod-o-plus-w server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod o+w /app/data|' '^RUN mkdir -p ' 'chmod o+w makes'
-control chmod-second-in-chain server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 755 /app/x \&\& chmod 777 /app/data|' '^RUN mkdir -p ' 'chmod 777 makes'
-control chmod-a-rwx server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod a+rwx /app/data|' '^RUN mkdir -p ' 'chmod a+rwx makes'
+control chmod-777 server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 777 /app/logs|' '^RUN mkdir -p ' 'chmod 777 makes'
+control chmod-1777 server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 1777 /app/logs|' '^RUN mkdir -p ' 'chmod 1777 makes'
+control chmod-666 server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 666 /app/logs|' '^RUN mkdir -p ' 'chmod 666 makes'
+control chmod-plus-w server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod +w /app/logs|' '^RUN mkdir -p ' 'chmod +w makes'
+control chmod-o-plus-w server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod o+w /app/logs|' '^RUN mkdir -p ' 'chmod o+w makes'
+control chmod-second-in-chain server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod 755 /app/x \&\& chmod 777 /app/logs|' '^RUN mkdir -p ' 'chmod 777 makes'
+control chmod-a-rwx server/Dockerfile 's|^(RUN mkdir -p .*)$|\1 \&\& chmod a+rwx /app/logs|' '^RUN mkdir -p ' 'chmod a+rwx makes'
 control user-appended-root server/Dockerfile 's/^USER node$/&\nUSER root/' '^USER node$' 'last USER: runs as root'
 # shellcheck disable=SC2016
 control stage-without-user server/Dockerfile '$a\
@@ -302,11 +302,11 @@ if [ "$(id -u)" -eq 0 ]; then
 else
   entrypoint_run all-writable none
   if [ "$EP_STATUS" -eq 0 ] && [ -z "$EP_OUT" ]; then
-    pass "entrypoint: writable uploads, data and logs directories pass the check"
+    pass "entrypoint: writable uploads and logs directories pass the check"
   else
     fail "entrypoint: writable directories were refused (exit $EP_STATUS): $EP_OUT"
   fi
-  for d in uploads data logs; do
+  for d in uploads logs; do
     entrypoint_run "locked-$d" "$d"
     if [ "$EP_STATUS" -eq 1 ] && printf '%s\n' "$EP_OUT" | grep -qF "FATAL: $EP_TREE/$d is not writable by uid"; then
       pass "entrypoint: an unwritable /app/$d is refused with exit 1 and a FATAL line"

@@ -20,18 +20,13 @@ case "$HOME" in
   *) echo "refusing to run: HOME is not inside the scratch dir" >&2; exit 2 ;;
 esac
 
-# Fixtures for the file archives: an uploads directory on the host and the
-# content of /app/data that the fake `docker exec ... tar` streams back.
+# Fixture for the file archive: an uploads directory on the host.
 UPLOADS_FIXTURE="$WORKDIR/uploads"
-API_DATA_FIXTURE="$WORKDIR/api_data_src"
-mkdir -p "$UPLOADS_FIXTURE/sub" "$API_DATA_FIXTURE"
+mkdir -p "$UPLOADS_FIXTURE/sub"
 echo "attachment one" > "$UPLOADS_FIXTURE/a.txt"
 echo "attachment two" > "$UPLOADS_FIXTURE/sub/b.txt"
-echo "state" > "$API_DATA_FIXTURE/state.json"
 export UPLOADS_DIR="$UPLOADS_FIXTURE"
-export FAKE_API_SRC="$API_DATA_FIXTURE"
 export FAKE_DOCKER_LOG="$WORKDIR/docker.log"
-export FAKE_API_MODE=ok
 export FAKE_HANG_DONE="$WORKDIR/hang.done"
 export FAKE_CAT_STARTED="$WORKDIR/cat.started"
 export FAKE_CAT_RELEASE="$WORKDIR/cat.release"
@@ -51,6 +46,7 @@ fail() { fail_count=$((fail_count + 1)); echo "FAIL: $1"; }
 # \restrict/\unrestrict pair (one key, opener near the top) is what real
 # pg_dump 15 writes and what the anchored check pairs.
 valid_dump_body() {
+  local i
   printf -- '-- PostgreSQL database dump\n'
   printf -- '\\restrict deadbeef1234567890abcdef1234567890abcdef1234567890abcdef1234\n'
   printf -- '-- some SQL statements here\n'
@@ -108,17 +104,7 @@ if [ "\$1" = exec ] && [ "\$2" = -i ] && [ "\$4" = node ]; then
       shift 4; ENCRYPTION_KEY="\${FAKE_ENCRYPTION_KEY-}" INTEGRATION_ENCRYPTION_KEY="\${FAKE_INTEGRATION_KEY-}" exec node "\$@" ;;
   esac
 fi
-# \`docker exec <container> tar ...\` is the api_data archive; everything else
-# is the pg_dump call.
-if [ "\$1" = exec ] && [ "\$3" = tar ]; then
-  case "\${FAKE_API_MODE:-ok}" in
-    ok) exec tar -C "\$FAKE_API_SRC" -czf - . ;;
-    fail) echo "tar: container not running" >&2; exit 1 ;;
-    garbage) printf 'not a tar archive at all\n'; exit 0 ;;
-    partial) tar -C "\$FAKE_API_SRC" -czf - . ; echo "tar: file changed as we read it" >&2; exit 2 ;;
-    *) exit 2 ;;
-  esac
-fi
+# Everything that is not the key fingerprint call is the pg_dump call.
 case "\$mode" in
   fail)
     echo "pg_dump: fatal error" >&2
@@ -287,11 +273,11 @@ run_backup() {
 count_files() { find "$1" -maxdepth 1 -name "$2" | wc -l | tr -d ' '; }
 perms_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
 
-# Seed N old sets (sql + both archives) with distinct, old mtimes.
+# Seed N old sets (sql + uploads archive) with distinct, old mtimes.
 seed_sets() {
   local dir="$1" n="$2" i f
   for i in $(seq 1 "$n"); do
-    for kind in sql uploads.tar.gz api_data.tar.gz; do
+    for kind in sql uploads.tar.gz; do
       f="$dir/2020010${i}_000000.$kind"
       echo "seed $i" > "$f"
       touch -t "20200101010${i}" "$f"
@@ -299,7 +285,18 @@ seed_sets() {
   done
 }
 
-# --- (f) valid run -> sql + uploads + api_data archives, 0600, right content ---
+# Seed N old *.api_data.tar.gz files (the archives an earlier release wrote;
+# backup.sh no longer writes them but still rotates them out).
+seed_old_api_data() {
+  local dir="$1" n="$2" i f
+  for i in $(seq 1 "$n"); do
+    f="$dir/2020010${i}_000000.api_data.tar.gz"
+    echo "seed $i" > "$f"
+    touch -t "20200101010${i}" "$f"
+  done
+}
+
+# --- (f) valid run -> sql + uploads archives, 0600, right content ---
 {
   d="$WORKDIR/case_f"
   mkdir -p "$d"
@@ -308,14 +305,14 @@ seed_sets() {
   rc=0
   run_backup "$d" >/dev/null 2>&1 || rc=$?
   up=$(find "$d" -maxdepth 1 -name '*.uploads.tar.gz' | head -1)
-  da=$(find "$d" -maxdepth 1 -name '*.api_data.tar.gz' | head -1)
-  if [ "$rc" -eq 0 ] && [ -n "$up" ] && [ -n "$da" ] \
+  da_count=$(count_files "$d" '*.api_data.tar.gz')
+  if [ "$rc" -eq 0 ] && [ -n "$up" ] \
     && tar -tzf "$up" | grep -q 'sub/b.txt' \
-    && tar -tzf "$da" | grep -q 'state.json' \
-    && [ "$(perms_of "$up")" = "600" ] && [ "$(perms_of "$da")" = "600" ]; then
-    pass "(f) valid run -> uploads and api_data archives with content, 0600"
+    && [ "$(perms_of "$up")" = "600" ] \
+    && [ "$da_count" -eq 0 ]; then
+    pass "(f) valid run -> uploads archive with content, 0600, no api_data archive written"
   else
-    fail "(f) valid run archives: rc=$rc up='$up' da='$da'"
+    fail "(f) valid run archives: rc=$rc up='$up' da_count=$da_count"
   fi
 }
 
@@ -331,54 +328,15 @@ seed_sets() {
     "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
   up_count=$(count_files "$d" '*.uploads.tar.gz')
   tmp_count=$(count_files "$d" '.*.tmp')
-  da_count=$(count_files "$d" '*.api_data.tar.gz')
-  # 4 seeded uploads archives remain (no rotation), none new; api_data still got its new archive (5).
-  if [ "$rc" -ne 0 ] && [ "$up_count" -eq 4 ] && [ "$tmp_count" -eq 0 ] && [ "$da_count" -eq 5 ]; then
+  # 4 seeded uploads archives remain (no rotation), none new.
+  if [ "$rc" -ne 0 ] && [ "$up_count" -eq 4 ] && [ "$tmp_count" -eq 0 ]; then
     pass "(g) uploads failure -> exit non-zero, nothing published for uploads, rotation skipped"
   else
-    fail "(g) uploads failure: rc=$rc up=$up_count tmp=$tmp_count da=$da_count"
+    fail "(g) uploads failure: rc=$rc up=$up_count tmp=$tmp_count"
   fi
 }
 
-# --- (h) api_data tar fails -> non-zero, no api_data archive, no tmp, rotation skipped ---
-{
-  d="$WORKDIR/case_h"
-  mkdir -p "$d"
-  seed_sets "$d" 4
-  write_valid_fixture
-  write_fake_docker valid
-  rc=0
-  FAKE_API_MODE=fail PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=1 KEEP_DAYS=3650 \
-    "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
-  da_count=$(count_files "$d" '*.api_data.tar.gz')
-  tmp_count=$(count_files "$d" '.*.tmp')
-  sql_count=$(count_files "$d" '*.sql')
-  up_count=$(count_files "$d" '*.uploads.tar.gz')
-  if [ "$rc" -ne 0 ] && [ "$da_count" -eq 4 ] && [ "$tmp_count" -eq 0 ] && [ "$sql_count" -eq 5 ] && [ "$up_count" -eq 5 ]; then
-    pass "(h) api_data failure -> exit non-zero, nothing published for api_data, rotation skipped"
-  else
-    fail "(h) api_data failure: rc=$rc da=$da_count tmp=$tmp_count sql=$sql_count up=$up_count"
-  fi
-}
-
-# --- (i) api_data output that is not a tar archive -> refused ---
-{
-  d="$WORKDIR/case_i"
-  mkdir -p "$d"
-  write_valid_fixture
-  write_fake_docker valid
-  rc=0
-  FAKE_API_MODE=garbage run_backup "$d" >/dev/null 2>&1 || rc=$?
-  da_count=$(count_files "$d" '*.api_data.tar.gz')
-  tmp_count=$(count_files "$d" '.*.tmp')
-  if [ "$rc" -ne 0 ] && [ "$da_count" -eq 0 ] && [ "$tmp_count" -eq 0 ]; then
-    pass "(i) non-tar api_data output -> refused"
-  else
-    fail "(i) non-tar api_data output: rc=$rc da=$da_count tmp=$tmp_count"
-  fi
-}
-
-# --- (j) rotation covers the new archives with KEEP_FILES ---
+# --- (j) rotation keeps KEEP_FILES newest of each live archive kind ---
 {
   d="$WORKDIR/case_j"
   mkdir -p "$d"
@@ -389,7 +347,7 @@ seed_sets() {
   PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=3 KEEP_DAYS=3650 \
     "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 3 ] || ok=0
     [ -f "$d/20200101_000000.$kind" ] && ok=0
   done
@@ -400,7 +358,7 @@ seed_sets() {
   fi
 }
 
-# --- (k) rotation by age covers the new archives ---
+# --- (k) rotation by age removes old archives of the live kinds ---
 {
   d="$WORKDIR/case_k"
   mkdir -p "$d"
@@ -411,13 +369,55 @@ seed_sets() {
   PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=50 KEEP_DAYS=30 \
     "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 1 ] || ok=0
   done
   if [ "$rc" -eq 0 ] && [ "$ok" -eq 1 ]; then
     pass "(k) KEEP_DAYS removes old archives of every kind"
   else
     fail "(k) age rotation: rc=$rc ok=$ok"
+  fi
+}
+
+# --- (j2) rotation still removes old *.api_data.tar.gz files (count and age) ---
+# backup.sh no longer writes an api_data archive, but the rotation line for
+# them stays so the files an earlier release left behind go away. Rows: the
+# count pass keeps KEEP_FILES newest, the age pass drops everything old, and
+# either run succeeds (a leftover api_data file is never required).
+{
+  ok=1
+  detail=""
+  # count pass: 4 old api_data archives, KEEP_FILES=2, nothing old enough to
+  # drop by age -> the 2 newest survive, the oldest goes.
+  d="$WORKDIR/case_j2_count"
+  mkdir -p "$d"
+  seed_old_api_data "$d" 4
+  write_valid_fixture
+  write_fake_docker valid
+  rc=0
+  PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=2 KEEP_DAYS=3650 \
+    "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
+  da_count=$(count_files "$d" '*.api_data.tar.gz')
+  [ "$rc" -eq 0 ] || { ok=0; detail="$detail count-rc=$rc"; }
+  [ "$da_count" -eq 2 ] || { ok=0; detail="$detail count-da=$da_count"; }
+  [ -f "$d/20200101_000000.api_data.tar.gz" ] && { ok=0; detail="$detail count-oldest-kept"; }
+  # age pass: 3 old api_data archives, KEEP_FILES=50 but KEEP_DAYS=30 -> all
+  # age out (nothing new is written for that kind).
+  d="$WORKDIR/case_j2_age"
+  mkdir -p "$d"
+  seed_old_api_data "$d" 3
+  write_valid_fixture
+  write_fake_docker valid
+  rc=0
+  PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=50 KEEP_DAYS=30 \
+    "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
+  da_count=$(count_files "$d" '*.api_data.tar.gz')
+  [ "$rc" -eq 0 ] || { ok=0; detail="$detail age-rc=$rc"; }
+  [ "$da_count" -eq 0 ] || { ok=0; detail="$detail age-da=$da_count"; }
+  if [ "$ok" -eq 1 ]; then
+    pass "(j2) rotation removes old api_data archives by count and by age, run still succeeds"
+  else
+    fail "(j2) old api_data rotation:$detail"
   fi
 }
 
@@ -436,11 +436,11 @@ seed_sets() {
   BACKUP_REMOTE_CMD="$hook" PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=2 KEEP_DAYS=3650 \
     "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
   calls=$(grep -c '^[0-9]\{8\}_[0-9]\{6\}$' "$hook_log" || true)
-  args=$(grep -c '/20[0-9]\{6\}_[0-9]\{6\}\.\(sql\|uploads\.tar\.gz\|api_data\.tar\.gz\)$' "$hook_log" || true)
+  args=$(grep -c '/20[0-9]\{6\}_[0-9]\{6\}\.\(sql\|uploads\.tar\.gz\)$' "$hook_log" || true)
   old_gone=1
   [ -f "$d/20200101_000000.sql" ] && old_gone=0
-  if [ "$rc" -eq 0 ] && [ "$calls" -eq 1 ] && [ "$args" -eq 3 ] && [ "$old_gone" -eq 1 ]; then
-    pass "(l) BACKUP_REMOTE_CMD called once with the three new files, then rotation runs"
+  if [ "$rc" -eq 0 ] && [ "$calls" -eq 1 ] && [ "$args" -eq 2 ] && [ "$old_gone" -eq 1 ]; then
+    pass "(l) BACKUP_REMOTE_CMD called once with the two new files, then rotation runs"
   else
     fail "(l) off-host hook: rc=$rc calls=$calls args=$args old_gone=$old_gone"
   fi
@@ -457,7 +457,7 @@ seed_sets() {
   BACKUP_REMOTE_CMD='exit 7' PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=1 KEEP_DAYS=0 \
     "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     # 4 seeded + 1 new, nothing deleted even with KEEP_FILES=1 and KEEP_DAYS=0.
     [ "$(count_files "$d" "*.$kind")" -eq 5 ] || ok=0
   done
@@ -476,7 +476,7 @@ seed_sets() {
   write_fake_docker valid
   hook_marker="$WORKDIR/hook_n.called"
   rc=0
-  FAKE_API_MODE=fail BACKUP_REMOTE_CMD='touch "'"$hook_marker"'"' run_backup "$d" >/dev/null 2>&1 || rc=$?
+  UPLOADS_DIR="$WORKDIR/does-not-exist" BACKUP_REMOTE_CMD='touch "'"$hook_marker"'"' PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -ne 0 ] && [ ! -e "$hook_marker" ]; then
     pass "(n) incomplete local set -> off-host command not called"
   else
@@ -501,7 +501,7 @@ seed_sets() {
   fi
 }
 
-# --- (p) API_CONTAINER / API_DATA_PATH select the container and path ---
+# --- (p) API_CONTAINER selects the key fingerprint call, and no archive call ---
 {
   d="$WORKDIR/case_p"
   mkdir -p "$d"
@@ -509,10 +509,11 @@ seed_sets() {
   write_fake_docker valid
   : > "$FAKE_DOCKER_LOG"
   rc=0
-  API_CONTAINER=my-api API_DATA_PATH=/srv/data run_backup "$d" >/dev/null 2>&1 || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q '^exec my-api tar -C /srv/data ' "$FAKE_DOCKER_LOG" \
-    && grep -q '^exec -i my-api node - make$' "$FAKE_DOCKER_LOG"; then
-    pass "(p) API_CONTAINER and API_DATA_PATH are honoured, also for the key fingerprint call"
+  API_CONTAINER=my-api run_backup "$d" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] \
+    && grep -q '^exec -i my-api node - make$' "$FAKE_DOCKER_LOG" \
+    && ! grep -q ' tar -C ' "$FAKE_DOCKER_LOG"; then
+    pass "(p) API_CONTAINER is honoured for the key fingerprint call, and no api tar archive is requested"
   else
     fail "(p) api container selection: rc=$rc log=$(cat "$FAKE_DOCKER_LOG")"
   fi
@@ -524,7 +525,8 @@ seed_sets() {
   mkdir -p "$d" "$WORKDIR/faketar"
   real_tar="$(command -v tar)"
   # Only the uploads call (tar -C <dir> -czf <file> .) is corrupted; every
-  # other tar call (tar -t, the api_data stream) goes to the real tar.
+  # other tar call (tar -t for validation, tar --version for the GNU check)
+  # goes to the real tar.
   cat > "$WORKDIR/faketar/tar" <<TAREOF
 #!/usr/bin/env bash
 if [ "\$1" = -C ] && [ "\$3" = -czf ] && [ "\$4" != - ]; then
@@ -548,62 +550,87 @@ TAREOF
   fi
 }
 
-# --- (r) api_data tar writes a valid archive but exits non-zero -> refused ---
-# GNU tar reports unreadable or changed files this way: the archive is
-# complete enough for `tar -t`, so the exit code is the only guard.
-# (Real GNU tar exits 1 for a changed file and 2 for an unreadable one; the
-# fakes here pair message and code loosely, backup.sh only needs a non-zero exit.)
+# --- (r) uploads tar exit code and tar kind: only GNU tar's exit 1 is a warning ---
+# A file that changed, appeared or vanished while the uploads directory is read
+# makes GNU tar exit 1; the archive it wrote is complete for `tar -t`, so it is
+# published and the run continues (off-host copy and rotation run) with a note
+# that files changed. Exit 2 or above is a real error, and busybox/bsdtar reuse
+# exit 1 for hard errors, so those still fail the run. One table, one row per
+# combination of (tar kind, exit code, archive readable?). Each row runs with
+# two old uploads sets seeded, KEEP_FILES=1 and an off-host hook, so an accepted
+# archive shows up as rotation having run (old seeds gone) and the hook having
+# been called once; a refused one keeps the seeds and never calls the hook.
 {
-  d="$WORKDIR/case_r"
-  mkdir -p "$d"
-  seed_sets "$d" 4
-  write_valid_fixture
-  write_fake_docker valid
-  rc=0
-  FAKE_API_MODE=partial PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=1 KEEP_DAYS=3650 \
-    "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
-  da_count=$(count_files "$d" '*.api_data.tar.gz')
-  tmp_count=$(count_files "$d" '.*.tmp')
-  sql_count=$(count_files "$d" '*.sql')
-  up_count=$(count_files "$d" '*.uploads.tar.gz')
-  if [ "$rc" -eq 1 ] && [ "$da_count" -eq 4 ] && [ "$tmp_count" -eq 0 ] && [ "$sql_count" -eq 5 ] && [ "$up_count" -eq 5 ]; then
-    pass "(r) api_data tar with a valid archive but non-zero exit -> exit 1, not published, rotation skipped"
-  else
-    fail "(r) api_data partial: rc=$rc da=$da_count tmp=$tmp_count sql=$sql_count up=$up_count"
-  fi
-}
-
-# --- (s) uploads tar writes a valid archive but exits non-zero -> refused ---
-{
-  d="$WORKDIR/case_s"
-  mkdir -p "$d" "$WORKDIR/faketar_s"
-  seed_sets "$d" 4
+  ok=1
+  detail=""
   real_tar="$(command -v tar)"
-  # Only the uploads call runs the real tar and then reports failure, like a
-  # tar that hit an unreadable file; every other tar call is the real one.
-  cat > "$WORKDIR/faketar_s/tar" <<TAREOF
+  i=0
+  # row: label | gnu|other | rc | valid(1/0) | accept|refuse
+  while IFS='|' read -r label kind rc valid want; do
+    i=$((i + 1))
+    [ -n "$label" ] || continue
+    case "$kind" in
+      gnu) banner='tar (GNU tar) 1.35' ;;
+      other) banner='tar (BusyBox) 1.36.1 (multicall)' ;;
+    esac
+    d="$WORKDIR/case_r$i"
+    fd="$WORKDIR/faketar_r$i"
+    mkdir -p "$d" "$fd"
+    cat > "$fd/tar" <<TAREOF
 #!/usr/bin/env bash
+if [ "\$1" = --version ]; then
+  echo "$banner"
+  exit 0
+fi
 if [ "\$1" = -C ] && [ "\$3" = -czf ] && [ "\$4" != - ]; then
-  "$real_tar" "\$@"
-  echo "tar: some/file: Cannot open: Permission denied" >&2
-  exit 1
+  if [ "$valid" = 1 ]; then
+    "$real_tar" -C "\$2" -czf "\$4" .
+  else
+    printf 'not a tar archive\n' > "\$4"
+  fi
+  exit $rc
 fi
 exec "$real_tar" "\$@"
 TAREOF
-  chmod +x "$WORKDIR/faketar_s/tar"
-  write_valid_fixture
-  write_fake_docker valid
-  rc=0
-  PATH="$WORKDIR/faketar_s:$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=1 KEEP_DAYS=3650 \
-    "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc=$?
-  up_count=$(count_files "$d" '*.uploads.tar.gz')
-  tmp_count=$(count_files "$d" '.*.tmp')
-  sql_count=$(count_files "$d" '*.sql')
-  da_count=$(count_files "$d" '*.api_data.tar.gz')
-  if [ "$rc" -eq 1 ] && [ "$up_count" -eq 4 ] && [ "$tmp_count" -eq 0 ] && [ "$sql_count" -eq 5 ] && [ "$da_count" -eq 5 ]; then
-    pass "(s) uploads tar with a valid archive but non-zero exit -> exit 1, not published, rotation skipped"
+    chmod +x "$fd/tar"
+    seed_sets "$d" 2
+    write_valid_fixture
+    write_fake_docker valid
+    hook_marker="$WORKDIR/hook_r$i.called"
+    rm -f "$hook_marker"
+    rc=0
+    BACKUP_REMOTE_CMD='touch "'"$hook_marker"'"' PATH="$fd:$FAKE_BIN:$PATH" BACKUP_DIR="$d" PG_CONTAINER=x PG_USER=x PG_DB=x KEEP_FILES=1 KEEP_DAYS=3650 \
+      "$BACKUP_SCRIPT" >"$WORKDIR/run_r$i.log" 2>&1 < /dev/null || rc=$?
+    up_new=$(find "$d" -maxdepth 1 -name '*.uploads.tar.gz' ! -name '2020*' | wc -l | tr -d ' ')
+    tmp_count=$(count_files "$d" '.*.tmp')
+    hook_called=0; [ -e "$hook_marker" ] && hook_called=1
+    changed_note=0; grep -q 'files changed while the uploads directory was archived' "$WORKDIR/run_r$i.log" && changed_note=1
+    if [ "$want" = accept ]; then
+      { [ "$rc" -eq 0 ] && [ "$up_new" -eq 1 ] && [ "$tmp_count" -eq 0 ] && [ "$hook_called" -eq 1 ]; } \
+        || { ok=0; detail="$detail [$label rc=$rc up_new=$up_new tmp=$tmp_count hook=$hook_called]"; }
+    else
+      { [ "$rc" -eq 1 ] && [ "$up_new" -eq 0 ] && [ "$tmp_count" -eq 0 ] && [ "$hook_called" -eq 0 ]; } \
+        || { ok=0; detail="$detail [$label rc=$rc up_new=$up_new tmp=$tmp_count hook=$hook_called]"; }
+    fi
+  done <<'ROWS'
+gnu exit 1 readable archive|gnu|1|1|accept
+gnu exit 1 unreadable archive|gnu|1|0|refuse
+gnu exit 2 readable archive|gnu|2|1|refuse
+busybox exit 1 readable archive|other|1|1|refuse
+busybox exit 0 readable archive|other|0|1|accept
+ROWS
+  # The changed-file note: present only when GNU tar exited 1 and the archive
+  # was accepted, and absent for a busybox exit 0 success.
+  if ! grep -q 'files changed while the uploads directory was archived' "$WORKDIR/run_r1.log"; then
+    ok=0; detail="$detail [no-changed-note-for-gnu-exit1]"
+  fi
+  if grep -q 'files changed while the uploads directory was archived' "$WORKDIR/run_r5.log"; then
+    ok=0; detail="$detail [changed-note-for-busybox-exit0]"
+  fi
+  if [ "$ok" -eq 1 ]; then
+    pass "(r) uploads archive: GNU tar exit 1 published with a changed-files note; exit 2 and a non-GNU exit 1 refused"
   else
-    fail "(s) uploads partial: rc=$rc up=$up_count tmp=$tmp_count sql=$sql_count da=$da_count"
+    fail "(r) uploads tar exit-code matrix:$detail"
   fi
 }
 
@@ -625,7 +652,7 @@ seed_evidence_dir() {
   f="$d/.20200101_000000.sql.tmp"
   echo "stale" > "$f"
   touch -t 202001010100 "$f"
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     f="$d/20200101_000000.$kind"
     echo "seed" > "$f"
     touch -t 202001010100 "$f"
@@ -652,7 +679,7 @@ run_with_settings() {
 seed_fresh_sets() {
   local dir="$1" n="$2" i kind f
   for i in $(seq 1 "$n"); do
-    for kind in sql uploads.tar.gz api_data.tar.gz; do
+    for kind in sql uploads.tar.gz; do
       f="$dir/$(printf '202401%02d_000000' "$i").$kind"
       echo "seed $i" > "$f"
     done
@@ -716,7 +743,7 @@ seed_fresh_sets() {
   write_fake_docker valid
   run_with_settings "$d" KEEP_FILES=50 KEEP_DAYS=0
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 1 ] || ok=0
   done
   grep -q 'retention KEEP_FILES=50 KEEP_DAYS=0' "$run_log" || ok=0
@@ -736,14 +763,14 @@ seed_fresh_sets() {
   write_fake_docker valid
   run_with_settings "$d" KEEP_FILES= KEEP_DAYS=
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 10 ] || ok=0
   done
   grep -q 'retention KEEP_FILES=10 KEEP_DAYS=10' "$run_log" || ok=0
   if [ "$run_rc" -eq 0 ] && [ "$ok" -eq 1 ]; then
     pass "(w) empty KEEP_FILES and KEEP_DAYS -> default 10 per kind (13 sets become 10)"
   else
-    fail "(w) empty retention settings: rc=$run_rc ok=$ok counts=$(for k in sql uploads.tar.gz api_data.tar.gz; do printf '%s=%s ' "$k" "$(count_files "$d" "*.$k")"; done) out=$(cat "$run_log")"
+    fail "(w) empty retention settings: rc=$run_rc ok=$ok counts=$(for k in sql uploads.tar.gz; do printf '%s=%s ' "$k" "$(count_files "$d" "*.$k")"; done) out=$(cat "$run_log")"
   fi
 }
 
@@ -756,7 +783,7 @@ seed_fresh_sets() {
   write_fake_docker valid
   run_with_settings "$d" KEEP_FILES=08 KEEP_DAYS=0010
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 8 ] || ok=0
   done
   grep -q 'retention KEEP_FILES=8 KEEP_DAYS=10' "$run_log" || ok=0
@@ -778,7 +805,7 @@ seed_fresh_sets() {
   outside_before=$(find "$WORKDIR" -maxdepth 1 -print | grep -v "^$spaced$" | sort)
   run_with_settings "$spaced" KEEP_FILES=3 KEEP_DAYS=3650
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     # 5 seeded + 1 new, keep 3 newest: the oldest seed goes, the newest stays.
     [ "$(count_files "$spaced" "*.$kind")" -eq 3 ] || ok=0
     [ -f "$spaced/20200101_000000.$kind" ] && ok=0
@@ -800,7 +827,7 @@ seed_fresh_sets() {
   d="$WORKDIR/case_z"
   mkdir -p "$d"
   i=0
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     for n in 1 2 3; do
       f="$d/2020010${n}_000000.$kind"
       echo "seed $n" > "$f"
@@ -813,7 +840,7 @@ seed_fresh_sets() {
   write_fake_docker valid
   run_with_settings "$d" KEEP_FILES=3 KEEP_DAYS=3650
   ok=1
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 3 ] || ok=0
     [ -f "$d/20200101_000000.$kind" ] || ok=0
     [ -f "$d/20200102_000000.$kind" ] || ok=0
@@ -868,7 +895,7 @@ seed_fresh_sets() {
   write_fake_docker valid
   run_with_settings "$d" KEEP_FILES=100000 KEEP_DAYS=36500
   if [ "$run_rc" -eq 0 ] && grep -q 'retention KEEP_FILES=100000 KEEP_DAYS=36500' "$run_log"; then
-    for kind in sql uploads.tar.gz api_data.tar.gz; do
+    for kind in sql uploads.tar.gz; do
       # 2 seeded + 1 new: the caps keep every file, nothing is rotated away.
       [ "$(count_files "$d" "*.$kind")" -eq 3 ] || { ok=0; detail="$detail bounds:$kind"; }
     done
@@ -916,7 +943,7 @@ seed_fresh_sets() {
   fi
   # The crafted file is the oldest .sql, so KEEP_FILES=2 must delete it whole.
   [ -e "$crafted" ] && { ok=0; detail="$detail crafted-still-there"; }
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     # 3 seeded + 1 new, keep 2 newest: the newest seed survives, the oldest goes.
     [ "$(count_files "$d" "*.$kind")" -eq 2 ] || { ok=0; detail="$detail count-$kind=$(count_files "$d" "*.$kind")"; }
     [ -f "$d/20200103_000000.$kind" ] || { ok=0; detail="$detail newest-seed-$kind-gone"; }
@@ -941,7 +968,7 @@ seed_fresh_sets() {
   run_with_settings "$link" KEEP_FILES=3 KEEP_DAYS=36500
   ok=1
   detail=""
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     # 5 seeded + 1 new through the link, keep 3 newest: without -L on the
     # rotation find the symlink is not followed and nothing is rotated.
     [ "$(count_files "$real" "*.$kind")" -eq 3 ] || { ok=0; detail="$detail count-$kind=$(count_files "$real" "*.$kind")"; }
@@ -1056,7 +1083,7 @@ EOF
   run_with_settings "$d/" KEEP_FILES=2 KEEP_DAYS=36500
   ok=1
   detail=""
-  for kind in sql uploads.tar.gz api_data.tar.gz; do
+  for kind in sql uploads.tar.gz; do
     [ "$(count_files "$d" "*.$kind")" -eq 2 ] || { ok=0; detail="$detail count-$kind=$(count_files "$d" "*.$kind")"; }
   done
   if [ "$run_rc" -eq 0 ] && [ "$ok" -eq 1 ]; then
@@ -1462,9 +1489,9 @@ ROWS
   fi
 }
 
-# --- (mm) with the api container stopped altogether the run keeps its present
-# result: the valid dump is kept and published, the api_data archive fails and
-# the run exits 1, and the missing fingerprint is reported on top ---
+# --- (mm) with the api container stopped the run still succeeds: neither
+# archive needs it. The valid dump and the uploads archive are published and
+# rotation runs; only the key fingerprint is missing, which is reported. ---
 {
   d="$WORKDIR/case_mm"
   mkdir -p "$d"
@@ -1472,15 +1499,17 @@ ROWS
   write_fake_docker valid
   run_log="$LOGS/run_log_mm"
   rc=0
-  FAKE_API_MODE=fail run_backup_keys "$d" FAKE_KEYS_MODE=down >"$run_log" 2>&1 || rc=$?
+  run_backup_keys "$d" FAKE_KEYS_MODE=down >"$run_log" 2>&1 || rc=$?
   sql=$(find "$d" -maxdepth 1 -name '*.sql' | head -1)
-  if [ "$rc" -eq 1 ] && [ -n "$sql" ] && cmp -s "$sql" "$WORKDIR/valid_dump.sql" \
+  up=$(find "$d" -maxdepth 1 -name '*.uploads.tar.gz' | head -1)
+  if [ "$rc" -eq 0 ] && [ -n "$sql" ] && cmp -s "$sql" "$WORKDIR/valid_dump.sql" \
+    && [ -n "$up" ] \
     && grep -q 'no key fingerprint recorded in the dump' "$run_log" \
-    && grep -q 'api_data archive from triologue-api:/app/data failed' "$run_log" \
-    && grep -q 'FAILED, rotation skipped' "$run_log"; then
-    pass "(mm) stopped api: dump kept, api_data archive fails as before (exit 1), missing fingerprint reported"
+    && grep -q 'rotation done' "$run_log" \
+    && ! grep -q 'FAILED, rotation skipped' "$run_log"; then
+    pass "(mm) stopped api: dump and uploads published, rotation runs, exit 0, missing fingerprint reported"
   else
-    fail "(mm) stopped api: rc=$rc sql=$sql out=$(cat "$run_log")"
+    fail "(mm) stopped api: rc=$rc sql=$sql up=$up out=$(cat "$run_log")"
   fi
 }
 

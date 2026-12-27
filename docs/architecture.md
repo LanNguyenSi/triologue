@@ -29,7 +29,6 @@ flowchart TD
         Pg[("postgres<br/>server/prisma/schema.prisma")]
         Redis[("redis<br/>presence")]
         Uploads[("server/uploads<br/>attachments")]
-        Data[("api_data volume<br/>/app/data")]
     end
 
     subgraph External["External services"]
@@ -48,7 +47,6 @@ flowchart TD
     Api --> Pg
     Api --> Redis
     Api --> Uploads
-    Api --> Data
     Ext -->|"HTTPS, per-user OAuth token"| Providers
     Ext -->|"JSON-RPC over HTTP"| Mcp
 ```
@@ -63,8 +61,8 @@ The same picture as a list:
   `/gateway/` to the gateway, which runs outside this compose file.
 - The gateway talks to the api over REST and one Socket.io connection.
 - The Teams bot and GitHub post webhooks to the api through the same edge.
-- The api is the only component that reads or writes Postgres, Redis, the
-  uploads directory and the `api_data` volume.
+- The api is the only component that reads or writes Postgres, Redis and the
+  uploads directory.
 - The api calls out to Microsoft Graph and Atlassian (connectors, with the
   user's own OAuth token) and to remote MCP servers (admin-registered
   connections).
@@ -138,7 +136,6 @@ the second one.
 | Postgres (`postgres_data` volume) | Users, rooms, messages, projects, tasks, approvals, agent tokens, connector permissions, integration tokens, encrypted secrets, plugin state, the audit log (`AgentAuditLog`), the Teams channel mappings (`teams_channel_mappings`: Teams channel id, room, tenant id) | Schema and migrations under `server/prisma/`; the api container applies pending migrations on every start |
 | Redis (`redis_data` volume) | Which users are online (`online_users`), the last status each agent reported (`agent_presence:<id>`), and the per-user daily mention counter (`mention:budget:<user>:<day>`, one key per user and UTC day, expiring at the next UTC midnight). No message cache | Bounded to 256 MB with the `noeviction` policy, so a live counter or presence entry is never evicted; at the bound Redis refuses writes (see [deployment](deployment.md) "Redis keys and the memory bound"). The api treats Redis as best effort: if it is down, `GET /api/health` answers `degraded` and the api keeps serving. Postgres down answers 503 |
 | `server/uploads` (bind mount in production, named volume in dev) | Attachment files; the database rows hold only the path | Served only through `/api/files/` with an access check, never statically |
-| `api_data` volume (`/app/data`) | Nothing the api reads: the daily mention counter moved to Redis, and an old `mention-limits.json` left here is unused | Still mounted and checked for writability at start |
 | `api_logs` volume (`/app/logs`, production api) | The api's winston log files (`error.log`, `combined.log`), bounded by size only (about 10 MB, at most 5 files each), with no time limit | Survives an api container recreate, and the volume needs no `chown` on a fresh or existing host; not part of a backup; see [deployment](deployment.md) "Application logs" |
 | `backups/` | Dumps and archives written by `make backup` | Same host disk as the database; see [deployment](deployment.md). Not in them: `ENCRYPTION_KEY` and `INTEGRATION_ENCRYPTION_KEY`, which a restore needs (a dump ends with a salted fingerprint of each, never the key) |
 

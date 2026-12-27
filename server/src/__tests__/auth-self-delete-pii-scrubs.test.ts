@@ -468,20 +468,20 @@ describeOrSkip('DELETE /api/auth/me personal-data scrubs', () => {
     expect(userStillPresentAtCall).toBe(false);
   });
 
-  it('still answers 200 and logs a warning when the mention-limits cleanup fails', async () => {
-    limiterSpy.mockRejectedValue(new Error('EACCES: mention-limits.json'));
+  it('still answers 200 and logs a warning when the mention-limit cleanup fails', async () => {
+    limiterSpy.mockRejectedValue(new Error('redis unavailable, mention-limit cleanup skipped'));
     const warnSpy = jest.spyOn(logger, 'warn');
     try {
       await deleteA(ctx);
       expect(limiterSpy).toHaveBeenCalledWith(ctx.a.id);
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('EACCES: mention-limits.json'));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('redis unavailable, mention-limit cleanup skipped'));
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(ctx.a.id));
     } finally {
       warnSpy.mockRestore();
     }
   });
 
-  it('does not touch the mention-limits file when the transaction fails', async () => {
+  it('does not run the mention-limit cleanup when the transaction fails', async () => {
     const transactionSpy = jest
       .spyOn(appPrisma, '$transaction')
       .mockRejectedValueOnce(new Error('unexpected database outage'));
