@@ -2275,11 +2275,11 @@ const CONTROL_STRINGS = ["NO_REPLY", "HEARTBEAT_OK"];
 const DEDUP_WINDOW_MS = 5_000;
 const DEDUP_SIMILARITY_THRESHOLD = 0.8;
 const AGENT_RATE_LIMIT_WINDOW_MS = 60_000;
-import { createExpiringMap } from "../lib/expiringMap";
+import { createExpiringMap } from "../lib/expiringMap"; // here, so that line numbers cited elsewhere stay
+// Both maps are swept: entries past their window do not pile up.
 const recentAgentMessages = createExpiringMap<{ content: string; timestamp: number }>(
   DEDUP_WINDOW_MS, (entry) => entry.timestamp,
 );
-// Both maps are swept: entries past their window do not pile up.
 const agentMessageCounts = createExpiringMap<{ count: number; windowStart: number }>(
   AGENT_RATE_LIMIT_WINDOW_MS, (entry) => entry.windowStart,
 );

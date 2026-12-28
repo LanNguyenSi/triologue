@@ -440,11 +440,12 @@ describe("POST /api/agents/message time windows", () => {
 describe("POST /api/agents/message sweep of the in-memory entries", () => {
   afterEach(() => jest.useRealTimers());
 
-  it("keeps a rate-limit entry that is still inside its window", async () => {
-    // Fake only the clock and the interval, before the router module creates
-    // its timer; the loopback request needs the real ones.
+  // Fake only the clock and the interval, before the router module creates its
+  // timers; the loopback request needs the real ones.
+  const START = 1_800_000_000_000;
+  function load(maxMessagesPerMinute: number) {
     jest.useFakeTimers({
-      now: 1_800_000_000_000,
+      now: START,
       doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout"],
     });
     let routes!: typeof agentRoutes;
@@ -455,20 +456,42 @@ describe("POST /api/agents/message sweep of the in-memory entries", () => {
     const app = express();
     app.use(express.json());
     app.use("/api/agents", routes);
-    const send = (roomId: string, content: string) =>
-      request(app)
-        .post("/api/agents/message")
-        .set("Authorization", `Bearer ${TOKEN}`)
-        .send({ roomId, content });
-    agentTokens[TOKEN].config = { maxMessagesPerMinute: 1 };
+    agentTokens[TOKEN].config = { maxMessagesPerMinute };
     const { roomId } = freshRoom();
+    return async (content: string) =>
+      (
+        await request(app)
+          .post("/api/agents/message")
+          .set("Authorization", `Bearer ${TOKEN}`)
+          .send({ roomId, content })
+      ).status;
+  }
 
-    jest.advanceTimersByTime(30_000);
-    expect((await send(roomId, "first")).status).toBe(201);
-    // The sweep runs here, with the entry 30 seconds old.
-    jest.advanceTimersByTime(30_000);
+  // The sweep runs at 60 seconds, between the two sends.
+  it.each([
+    { entry: "rate-limit", max: 1, sentAt: 30_000, second: "other text" },
+    { entry: "dedup", max: 5, sentAt: 59_000, second: "same text" },
+  ])("keeps a $entry entry that is still inside its window", async ({ max, sentAt, second }) => {
+    const send = load(max);
+    jest.advanceTimersByTime(sentAt);
+    expect(await send("same text")).toBe(201);
+    jest.advanceTimersByTime(60_000 - sentAt);
 
-    expect((await send(roomId, "second")).status).toBe(429);
+    expect(await send(second)).toBe(429);
+  });
+
+  // With the clock set back to the first send, an entry that was not removed
+  // would refuse the second one again.
+  it.each([
+    { entry: "rate-limit", max: 1, second: "other text" },
+    { entry: "dedup", max: 5, second: "same text" },
+  ])("removes a $entry entry that is past its window", async ({ max, second }) => {
+    const send = load(max);
+    expect(await send("same text")).toBe(201);
+    jest.advanceTimersByTime(120_000);
+    jest.setSystemTime(START + 1);
+
+    expect(await send(second)).toBe(201);
   });
 });
 

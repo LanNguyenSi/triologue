@@ -1,6 +1,6 @@
 /**
- * Own file: eviction cannot be observed through the route, so the module is
- * driven with an injected clock.
+ * The exact edge of the sweep and the unref, driven with an injected clock. That
+ * the message route hands over the right windows is held by its own test.
  */
 import { createExpiringMap } from "../lib/expiringMap";
 
