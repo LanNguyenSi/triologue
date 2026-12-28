@@ -93,6 +93,7 @@ describe("API description switch", () => {
     ["true", "test", 200],
     ["false", "production", 404],
     ["false", "test", 404],
+    ["1", "test", 404],
     ["", "production", 404],
     ["", "test", 200],
     [undefined, "production", 404],

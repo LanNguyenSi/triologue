@@ -437,6 +437,41 @@ describe("POST /api/agents/message time windows", () => {
   });
 });
 
+describe("POST /api/agents/message sweep of the in-memory entries", () => {
+  afterEach(() => jest.useRealTimers());
+
+  it("keeps a rate-limit entry that is still inside its window", async () => {
+    // Fake only the clock and the interval, before the router module creates
+    // its timer; the loopback request needs the real ones.
+    jest.useFakeTimers({
+      now: 1_800_000_000_000,
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout"],
+    });
+    let routes!: typeof agentRoutes;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports -- deferred load so the sweep timer is a fake one
+      routes = require("../routes/agents").agentRoutes;
+    });
+    const app = express();
+    app.use(express.json());
+    app.use("/api/agents", routes);
+    const send = (roomId: string, content: string) =>
+      request(app)
+        .post("/api/agents/message")
+        .set("Authorization", `Bearer ${TOKEN}`)
+        .send({ roomId, content });
+    agentTokens[TOKEN].config = { maxMessagesPerMinute: 1 };
+    const { roomId } = freshRoom();
+
+    jest.advanceTimersByTime(30_000);
+    expect((await send(roomId, "first")).status).toBe(201);
+    // The sweep runs here, with the entry 30 seconds old.
+    jest.advanceTimersByTime(30_000);
+
+    expect((await send(roomId, "second")).status).toBe(429);
+  });
+});
+
 // Postgres refuses a NUL in text and Prisma cannot serialise a lone surrogate
 // (which a JSON body can carry), so a send naming either is answered 400 here
 // instead of reaching a query and failing with 500.
