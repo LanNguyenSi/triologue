@@ -121,3 +121,15 @@ describe("SettingsPage change password keeps the session alive", () => {
     expect(setSessionToken).not.toHaveBeenCalled();
   });
 });
+
+describe("SettingsPage language buttons", () => {
+  it("are named by the language alone, without a flag", () => {
+    render(
+      <MemoryRouter>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: "Deutsch" }).textContent).toBe("Deutsch");
+    expect(screen.getByRole("button", { name: "English" }).textContent).toBe("English");
+  });
+});

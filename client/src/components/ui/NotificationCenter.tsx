@@ -78,6 +78,13 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
           isDark ? "text-gray-300 hover:bg-gray-800" : "text-gray-600 hover:bg-gray-100"
         } ${buttonClassName}`}
         title={open ? t("notifications.close") : t("notifications.open")}
+        // The name stays the same in both states; aria-expanded says which one.
+        aria-label={
+          unreadCount > 0
+            ? `${t("notifications.title")} (${unreadCount} ${t("inbox.unread")})`
+            : t("notifications.title")
+        }
+        aria-expanded={open}
       >
         <BellIcon className="w-5 h-5" />
         {unreadCount > 0 && (
@@ -101,6 +108,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 onClick={() => markAllRead("local")}
                 className={`rounded-sm p-1 text-xs ${isDark ? "hover:bg-gray-800 text-gray-300" : "hover:bg-gray-100 text-gray-600"}`}
                 title={t("notifications.markAllRead")}
+                aria-label={t("notifications.markAllRead")}
               >
                 <CheckIcon className="w-4 h-4" />
               </button>
@@ -109,6 +117,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 onClick={() => clear("local")}
                 className={`rounded-sm p-1 text-xs ${isDark ? "hover:bg-gray-800 text-gray-300" : "hover:bg-gray-100 text-gray-600"}`}
                 title={t("notifications.clearAll")}
+                aria-label={t("notifications.clearAll")}
               >
                 <TrashIcon className="w-4 h-4" />
               </button>
@@ -159,6 +168,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                       onClick={() => remove(item.id)}
                       className={`rounded-sm p-0.5 ${isDark ? "text-gray-500 hover:text-gray-300 hover:bg-gray-800" : "text-gray-400 hover:text-gray-700 hover:bg-gray-100"}`}
                       title={t("notifications.remove")}
+                      aria-label={t("notifications.remove")}
                     >
                       <XMarkIcon className="w-4 h-4" />
                     </button>

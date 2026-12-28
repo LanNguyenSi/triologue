@@ -330,7 +330,7 @@ export const SecretsPage: React.FC = () => {
                       {s.projectName ? (
                         <Badge variant="neutral"><FolderIcon className="w-3 h-3 inline -mt-0.5" /> {s.projectName}</Badge>
                       ) : (
-                        <span className="text-xs text-gray-400">{t('secrets.noProject')}</span>
+                        <span className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>{t('secrets.noProject')}</span>
                       )}
                     </div>
                     <div className={`col-span-2 text-xs ${isDark ? 'text-gray-300' : 'text-gray-700'}`}>

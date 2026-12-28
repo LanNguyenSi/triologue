@@ -5,6 +5,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { PageShell } from '../components/ui/PageShell';
 import { Badge, Button, Card, EmptyState, Input } from '../components/ui/primitives';
 import { apiClient } from '../lib/apiClient';
+import { approvalRiskLabelKey, approvalStatusLabelKey } from '../lib/serverLabels';
 import { ApprovalBoundInput, escapeInvisible } from '../components/ApprovalBoundInput';
 
 interface ApprovalRequest {
@@ -25,7 +26,7 @@ interface ApprovalRequest {
 }
 
 function riskBadgeVariant(risk: string): 'danger' | 'warning' | 'info' {
-  if (risk === 'high') return 'danger';
+  if (risk === 'high' || risk === 'critical') return 'danger';
   if (risk === 'medium') return 'warning';
   return 'info';
 }
@@ -218,10 +219,10 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({
             {approval.connectorId} / {approval.actionId}
           </span>
           <Badge variant={riskBadgeVariant(approval.riskLevel)}>
-            {approval.riskLevel} {t('approvals.risk')}
+            {t(approvalRiskLabelKey(approval.riskLevel))}
           </Badge>
           <Badge variant={statusBadgeVariant(approval.status)}>
-            {approval.status}
+            {t(approvalStatusLabelKey(approval.status))}
           </Badge>
         </div>
         {approval.reason && <ApprovalReason reason={approval.reason} isDark={isDark} t={t} />}

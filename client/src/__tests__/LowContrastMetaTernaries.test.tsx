@@ -19,6 +19,7 @@ import { ProjectActivityPage } from "../pages/ProjectActivityPage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { InboxPage } from "../pages/InboxPage";
 import { ApprovalsPage } from "../pages/ApprovalsPage";
+import { SecretsPage } from "../pages/SecretsPage";
 
 const themeState = vi.hoisted(() => ({ theme: "light" }));
 
@@ -102,6 +103,23 @@ vi.mock("../lib/apiClient", () => ({
               decidedAt: "2026-10-01T10:05:00.000Z",
             },
           ],
+        }),
+      };
+    }
+    if (url.startsWith("/api/secrets")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            {
+              id: "s1",
+              name: "DEPLOY_TOKEN",
+              projectId: null,
+              createdAt: "2026-10-01T10:00:00.000Z",
+            },
+          ],
+          totalCount: 1,
         }),
       };
     }
@@ -281,5 +299,22 @@ describe("ApprovalsPage meta text contrast", () => {
     expect(heading.className).toContain("text-gray-400");
     expect(rowDate.className).toContain("text-gray-400");
     expect(metaRow.className).toContain("text-gray-400");
+  });
+});
+
+describe("SecretsPage label of a secret without a project", () => {
+  it.each([
+    ["light", "text-gray-600", "text-gray-400"],
+    ["dark", "text-gray-400", "text-gray-600"],
+  ])("%s: uses %s", async (theme, expected, other) => {
+    themeState.theme = theme;
+    render(
+      <MemoryRouter>
+        <SecretsPage />
+      </MemoryRouter>,
+    );
+    const label = await screen.findByText("secrets.noProject", { selector: "span" });
+    expect(label.className).toContain(expected);
+    expect(label.className).not.toContain(other);
   });
 });

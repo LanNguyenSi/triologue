@@ -257,7 +257,11 @@ export const MessageList: React.FC<MessageListProps> = ({
       <div className={containerClass}>
         <div className="text-center">
           <BrandMark className="w-12 h-12 mx-auto mb-4" />
-          <div className="text-sm">{t("chat.emptyRoom")}</div>
+          <div className="text-sm">
+            {currentRoom?.canSendMessages === false
+              ? t("chat.emptyRoomReadOnly")
+              : t("chat.emptyRoom")}
+          </div>
         </div>
       </div>
     );

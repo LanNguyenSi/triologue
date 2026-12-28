@@ -12,18 +12,11 @@ import { PageShell } from "../components/ui/PageShell";
 import { Button, Card, EmptyState, Select } from "../components/ui/primitives";
 import { fetchProjectActivity, AuditEntry } from "../services/auditApi";
 import { apiClient } from "../lib/apiClient";
+import {
+  PROJECT_ACTIVITY_ACTIONS,
+  projectActivityActionLabelKey,
+} from "../lib/serverLabels";
 import { LoadingSpinner } from "../components/ui";
-
-const ACTION_I18N_KEYS: Record<string, string> = {
-  "message.send": "projectActivity.action.messageSend",
-  "attachment.read": "projectActivity.action.attachmentRead",
-  "attachment.upload": "projectActivity.action.attachmentUpload",
-  "context.fetch": "projectActivity.action.contextFetch",
-  "task.claim": "projectActivity.action.taskClaim",
-  "task.update": "projectActivity.action.taskUpdate",
-  "task.review_requested": "projectActivity.action.taskReviewRequested",
-  "task.completed": "projectActivity.action.taskCompleted",
-};
 
 export const ProjectActivityPage: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>();
@@ -114,11 +107,6 @@ export const ProjectActivityPage: React.FC = () => {
     return date.toLocaleDateString();
   };
 
-  const getActionLabel = (action: string) => {
-    const key = ACTION_I18N_KEYS[action];
-    return key ? t(key) : action;
-  };
-
   if (loading && entries.length === 0) {
     return (
       <PageShell maxWidth="4xl">
@@ -154,9 +142,9 @@ export const ProjectActivityPage: React.FC = () => {
                 onChange={(value) => setFilterAction(value)}
                 options={[
                   { value: "", label: t("projectActivity.filter.allActions") },
-                  ...Object.entries(ACTION_I18N_KEYS).map(([key, i18nKey]) => ({
-                    value: key,
-                    label: t(i18nKey),
+                  ...PROJECT_ACTIVITY_ACTIONS.map((action) => ({
+                    value: action,
+                    label: t(projectActivityActionLabelKey(action)),
                   })),
                 ]}
               />
@@ -221,7 +209,7 @@ export const ProjectActivityPage: React.FC = () => {
                       </div>
                     </div>
                     <div className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
-                      {getActionLabel(entry.action)}{" "}
+                      {t(projectActivityActionLabelKey(entry.action))}{" "}
                       <span className="font-medium">{entry.resourceType}</span>
                       {entry.resourceId && (
                         <span> ({entry.resourceId})</span>
