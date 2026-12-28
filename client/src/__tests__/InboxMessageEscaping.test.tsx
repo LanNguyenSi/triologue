@@ -125,6 +125,35 @@ describe('DashboardPage message escaping', () => {
   });
 });
 
+describe('NotificationCenter accessible names', () => {
+  const localItem = (read: boolean) => [
+    { id: 'l1', title: 'Heads up', type: 'info', createdAt: Date.now(), read, source: 'local' },
+  ];
+
+  it.each([
+    ['unread items', false, 'notifications.title (1 inbox.unread)'],
+    ['nothing unread', true, 'notifications.title'],
+  ])('names the bell and says whether the panel is open (%s)', (_name, read, name) => {
+    storeState.items = localItem(read);
+    render(<MemoryRouter><NotificationCenter /></MemoryRouter>);
+    const bell = screen.getByRole('button', { name });
+    expect(bell.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(bell);
+    expect(bell.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(bell);
+    expect(bell.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('names the buttons of the panel by aria-label', () => {
+    storeState.items = localItem(true);
+    render(<MemoryRouter><NotificationCenter /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'notifications.title' }));
+    for (const key of ['notifications.markAllRead', 'notifications.clearAll', 'notifications.remove']) {
+      expect(screen.getByRole('button', { name: key }).getAttribute('aria-label')).toBe(key);
+    }
+  });
+});
+
 describe('NotificationCenter message escaping', () => {
   function openCenter(message: string) {
     storeState.items = [

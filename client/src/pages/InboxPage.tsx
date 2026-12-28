@@ -9,6 +9,7 @@ import { useNotificationStore } from '../stores/notificationStore';
 import { apiClient } from '../lib/apiClient';
 import { useAuthStore } from '../stores/authStore';
 import { safeNavTarget } from '../lib/safeNavTarget';
+import { inboxTypeLabelKey } from '../lib/serverLabels';
 import { EscapedMessage } from '../components/EscapedMessage';
 
 const PAGE_SIZE = 20;
@@ -287,7 +288,7 @@ export const InboxPage: React.FC = () => {
                     >
                       <div className="flex items-center gap-2">
                         <div className="truncate text-sm font-semibold">{item.title}</div>
-                        <Badge variant={typeBadgeVariant[item.type] || 'info'}>{item.type}</Badge>
+                        <Badge variant={typeBadgeVariant[item.type] || 'info'}>{t(inboxTypeLabelKey(item.type))}</Badge>
                         <Badge variant={item.isRead ? 'neutral' : 'info'}>{item.isRead ? t('inbox.read') : t('inbox.unread')}</Badge>
                       </div>
                       {item.message && (

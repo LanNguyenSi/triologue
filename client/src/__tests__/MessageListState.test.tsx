@@ -96,3 +96,22 @@ describe("MessageList empty-list state machine", () => {
     expect(screen.queryByRole("button", { name: RETRY_EN })).toBeNull();
   });
 });
+
+describe("MessageList empty room, writable or not", () => {
+  it.each([
+    ["read-only room", false, "No messages yet."],
+    ["writable room", true, EMPTY_ROOM_EN],
+  ])("%s", (_name, canSendMessages, text) => {
+    useChatStore.setState({
+      isLoading: false,
+      messagesError: false,
+      hasMoreMessages: false,
+      currentRoom: { id: "r1", name: "Room", canSendMessages },
+    });
+
+    renderEmptyList();
+
+    expect(screen.getByText(text)).toBeTruthy();
+    useChatStore.setState({ currentRoom: null });
+  });
+});

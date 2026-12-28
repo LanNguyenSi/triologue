@@ -129,12 +129,12 @@ describe("UI consistency guards", () => {
     const i18n = read("client/src/contexts/LanguageContext.tsx");
 
     expect(projectActivityPage).toContain('t("projectActivity.time.justNow")');
-    expect(projectActivityPage).toContain('"projectActivity.action.messageSend"');
+    expect(projectActivityPage).toContain("t(projectActivityActionLabelKey(entry.action))");
 
     expect(i18n).toContain('"projectActivity.time.justNow": "gerade eben"');
     expect(i18n).toContain('"projectActivity.time.justNow": "just now"');
-    expect(i18n).toContain('"projectActivity.action.messageSend": "Nachricht gesendet"');
-    expect(i18n).toContain('"projectActivity.action.messageSend": "Message sent"');
+    expect(i18n).toContain('"projectActivity.action.taskClaim": "Task übernommen"');
+    expect(i18n).toContain('"projectActivity.action.taskClaim": "Task claimed"');
   });
 
   it("Admin and Inbox icon-only buttons carry i18n aria-labels present in both translation blocks", () => {

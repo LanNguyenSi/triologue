@@ -4,6 +4,7 @@ import { useTheme } from "../../contexts/ThemeContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { ApprovalRequestPayload, Message } from "../../types/chat";
 import { formatTime } from "./chatUtils";
+import { approvalRiskLabelKey } from "../../lib/serverLabels";
 import { useRovingContent } from "./useRovingContent";
 
 /**
@@ -93,7 +94,7 @@ export const SystemMessageBanner: React.FC<{
           <span className="flex-1" id={contentId}>
             {t('approvals.banner.waiting')}:{' '}
             <span className="font-mono text-xs wrap-anywhere">{approval.connectorId}/{approval.actionId}</span>
-            {approval.riskLevel && <span className={`ml-1 text-xs ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>({approval.riskLevel} {t('approvals.risk')})</span>}
+            {approval.riskLevel && <span className={`ml-1 text-xs ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>({t(approvalRiskLabelKey(approval.riskLevel))})</span>}
           </span>
           <a
             href="/approvals"
