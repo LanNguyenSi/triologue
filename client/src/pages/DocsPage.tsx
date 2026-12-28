@@ -55,7 +55,7 @@ export const DocsPage: React.FC = () => {
         devDocsHint: "Für Integrationen und Agenten-Entwicklung:",
         devDocsByoa: "BYOA Docs",
         devDocsPlugins: "Plugin Dev Docs",
-        devDocsSwagger: "Swagger API Docs",
+        devDocsOpenApi: "OpenAPI Spec",
         tabs: {
           inbox: "Inbox",
           chat: "Chat",
@@ -82,7 +82,7 @@ export const DocsPage: React.FC = () => {
         devDocsHint: "For integrations and agent/plugin development:",
         devDocsByoa: "BYOA Docs",
         devDocsPlugins: "Plugin Dev Docs",
-        devDocsSwagger: "Swagger API Docs",
+        devDocsOpenApi: "OpenAPI Spec",
         tabs: {
           inbox: "Inbox",
           chat: "Chat",
@@ -627,7 +627,7 @@ export const DocsPage: React.FC = () => {
               {copy.devDocsPlugins}
             </Link>
             <a
-              href="/api/docs"
+              href="https://github.com/LanNguyenSi/triologue/blob/master/server/openapi.yaml"
               target="_blank"
               rel="noreferrer"
               className={`inline-flex items-center justify-center rounded px-3 py-1.5 text-sm font-medium ${
@@ -636,7 +636,7 @@ export const DocsPage: React.FC = () => {
                   : "bg-blue-600 hover:bg-blue-700 text-white"
               }`}
             >
-              {copy.devDocsSwagger}
+              {copy.devDocsOpenApi}
             </a>
           </div>
         </Card>

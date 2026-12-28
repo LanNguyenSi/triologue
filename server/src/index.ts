@@ -220,6 +220,15 @@ app.use("/api/teams", teamsRoutes);
 app.use("/api/approvals", approvalsRouter);
 pluginManager.mountRoutes(app);
 
+// The API description is served outside production unless API_DOCS_ENABLED says
+// otherwise: "true" turns it on, any other value off, an empty one counts as unset.
+const apiDocsSetting = process.env.API_DOCS_ENABLED;
+if (apiDocsSetting ? apiDocsSetting !== "true" : process.env.NODE_ENV === "production") {
+  app.get(["/api/openapi.yaml", "/api/docs"], (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
+}
+
 const openApiSpecPath = path.resolve(__dirname, "../openapi.yaml");
 app.get("/api/openapi.yaml", (_req, res) => {
   res.type("application/yaml");

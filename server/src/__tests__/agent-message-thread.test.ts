@@ -412,6 +412,92 @@ describe("POST /api/agents/message into a thread", () => {
   });
 });
 
+describe("POST /api/agents/message time windows", () => {
+  const T0 = 1_800_000_000_000;
+  let nowSpy: jest.SpyInstance;
+  beforeEach(() => {
+    nowSpy = jest.spyOn(Date, "now").mockReturnValue(T0);
+  });
+  afterEach(() => nowSpy.mockRestore());
+
+  it.each([
+    ["rate limit, last ms of the window", 1, "another text", 59_999, 429],
+    ["rate limit, window over", 1, "another text", 60_000, 201],
+    ["duplicate check, last ms of the window", 5, "same text", 4_999, 429],
+    ["duplicate check, window over", 5, "same text", 5_000, 201],
+  ])("%s", async (_label, maxMessagesPerMinute, secondText, elapsedMs, status) => {
+    agentTokens[TOKEN].config = { maxMessagesPerMinute };
+    const { roomId } = freshRoom();
+    expect((await post({ roomId, content: "same text" })).status).toBe(201);
+
+    nowSpy.mockReturnValue(T0 + elapsedMs);
+    const second = await post({ roomId, content: secondText });
+
+    expect(second.status).toBe(status);
+  });
+});
+
+describe("POST /api/agents/message sweep of the in-memory entries", () => {
+  afterEach(() => jest.useRealTimers());
+
+  // Fake only the clock and the interval, before the router module creates its
+  // timers; the loopback request needs the real ones.
+  const START = 1_800_000_000_000;
+  function load(maxMessagesPerMinute: number) {
+    jest.useFakeTimers({
+      now: START,
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout"],
+    });
+    let routes!: typeof agentRoutes;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports -- deferred load so the sweep timer is a fake one
+      routes = require("../routes/agents").agentRoutes;
+    });
+    const app = express();
+    app.use(express.json());
+    app.use("/api/agents", routes);
+    agentTokens[TOKEN].config = { maxMessagesPerMinute };
+    const { roomId } = freshRoom();
+    return async (content: string) =>
+      (
+        await request(app)
+          .post("/api/agents/message")
+          .set("Authorization", `Bearer ${TOKEN}`)
+          .send({ roomId, content })
+      ).status;
+  }
+
+  // The sweep runs at 60 seconds, between the two sends, with the entry one
+  // millisecond younger than its window.
+  it.each([
+    { entry: "rate-limit", max: 1, sentAt: 1, second: "other text" },
+    { entry: "dedup", max: 5, sentAt: 55_001, second: "same text" },
+  ])("keeps a $entry entry that is still inside its window", async ({ max, sentAt, second }) => {
+    const send = load(max);
+    jest.advanceTimersByTime(sentAt);
+    expect(await send("same text")).toBe(201);
+    jest.advanceTimersByTime(60_000 - sentAt);
+
+    expect(await send(second)).toBe(429);
+  });
+
+  // The same sweep, with the entry exactly as old as its window. With the clock
+  // set back to the first send, an entry that was not removed would refuse the
+  // second one.
+  it.each([
+    { entry: "rate-limit", max: 1, sentAt: 0, second: "other text" },
+    { entry: "dedup", max: 5, sentAt: 55_000, second: "same text" },
+  ])("removes a $entry entry that has reached its window", async ({ max, sentAt, second }) => {
+    const send = load(max);
+    jest.advanceTimersByTime(sentAt);
+    expect(await send("same text")).toBe(201);
+    jest.advanceTimersByTime(60_000 - sentAt);
+    jest.setSystemTime(START + sentAt + 1);
+
+    expect(await send(second)).toBe(201);
+  });
+});
+
 // Postgres refuses a NUL in text and Prisma cannot serialise a lone surrogate
 // (which a JSON body can carry), so a send naming either is answered 400 here
 // instead of reaching a query and failing with 500.

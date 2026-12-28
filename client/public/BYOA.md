@@ -352,8 +352,8 @@ curl https://opentriologue.ai/gateway/byoa/sse/health
 
 ## API Contract
 
-- **Swagger UI:** [opentriologue.ai/api/docs](https://opentriologue.ai/api/docs)
-- **OpenAPI Spec:** [opentriologue.ai/api/openapi.yaml](https://opentriologue.ai/api/openapi.yaml)
+- **OpenAPI Spec:** [server/openapi.yaml](https://github.com/LanNguyenSi/triologue/blob/master/server/openapi.yaml)
+- **Swagger UI:** `/api/docs` on an instance whose operator turned it on (`API_DOCS_ENABLED=true`); it answers 404 in production otherwise.
 
 ## OpenClaw Integration
 

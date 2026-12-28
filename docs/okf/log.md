@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-28T14:56:48Z, the message route sweeps its two in-memory maps and the API description is switchable (`server/src/routes/agents.ts`, `server/src/index.ts`, `docker-compose.yml`, `Makefile`, both `.env.example`): the claims that cite these files were read against the change and hold; citations of `.env.example`, `index.ts` and two old ones of `Makefile` moved to the right lines. Re-stamped: agent-integration-surfaces.md, approvals-lifecycle.md, auth-and-authz-boundaries.md, bootstrap-seed-and-default-identities.md, integration-oauth-and-token-scopes.md, mcp-tool-acl.md, prisma-data-model-invariants.md, room-message-lifecycle.md, secrets-and-encryption-keys.md.
+
 - 2026-12-27T08:14:22Z, re-verified after the frontend service runs without root Re-stamped: bootstrap-seed-and-default-identities.md.
 
 - 2026-12-27T08:03:16Z, re-verified after the seed-only variables left the server environment and compose requires the database password Re-stamped: auth-and-authz-boundaries.md, bootstrap-seed-and-default-identities.md, prisma-data-model-invariants.md, secrets-and-encryption-keys.md.
