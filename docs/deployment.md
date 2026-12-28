@@ -50,7 +50,8 @@ changed settings; use `make update` for that.
 on the command line, for example `make status HEALTH_TIMEOUT=60`). When none
 of those four containers exists but dev containers do, it checks the dev stack
 instead (`triologue-dev-api`, `-postgres`, `-redis`, and `-frontend` where that
-container exists); `STATUS_STACK=prod` or `STATUS_STACK=dev` picks one. It exits
+container exists); `STATUS_STACK=prod` or `STATUS_STACK=dev` picks one, and any
+other value fails. It exits
 non-zero in any of these cases:
 
 - the run state (`docker inspect` `.State.Status`) is read first and the
@@ -98,7 +99,8 @@ minutes. Look at `make logs-api` in the meantime, or run
 `make status HEALTH_TIMEOUT=60` for a quick verdict.
 
 These two values cover `make status` and every target that ends in it
-(`make up`, `make update`, `make restart`, `make restart-api`, `make deploy`). A relay deploy
+(`make up`, `make update`, `make restart`, `make restart-api`, `make deploy`,
+`make dev`, `make dev-full`). A relay deploy
 (`.relay.yml`) does not read the Docker health state or `HEALTH_TIMEOUT`.
 Its order after `compose up` is: the `post_update` steps first (the schema
 drift report, which waits up to about 90 s for pending migrations, see
@@ -533,7 +535,18 @@ a temporary file (`proxy_max_temp_file_size 0`, which would log a warning),
 and the error log takes only level `crit` and above there. What is lost: the
 reason of an upstream error on a file request (api down, timeout, closed
 connection) is not logged. The access log still shows the failed request with
-its status, and `make logs-api` shows what the api itself logged.
+its status, and `make logs-api` shows what the api itself logged. Without the
+temporary file nginx also holds the connection to the api while a slow client
+downloads, so an api restart during that time cuts the download short (the
+access log still says 200).
+
+The query can still reach the container log in these cases: a line of level
+`crit`, `alert` or `emerg` carries the whole request line (for example too few
+`worker_connections`); a request nginx answers before it picks a location
+(`TRACE`, a missing `Host` header, a request line or header it cannot accept)
+is logged by the default format; a `Referer` that holds a file URL is logged
+as sent; and a path that is not spelled `/api/files/` (`/api/Files/`, `%3Fft=`)
+does not get the file location.
 
 ## Backups
 

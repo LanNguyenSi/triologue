@@ -317,6 +317,7 @@ control_case "a restart-api that does not wait for health through status" b_rest
 
 # invoke_stack <target> <compose mode> <states> [makefile]
 invoke_stack() {
+  # <target> may carry make variables behind the target name.
   local target="$1" mode="$2" states="$3" makefile="${4:-$MAKEFILE}" dir
   dir="$(mktemp -d "$WORKDIR/case.XXXXXXXX")"
   printf '%s' "$mode" > "$dir/mode"
@@ -336,7 +337,9 @@ DOCKER_EOF
   printf '#!/bin/sh\nexit 1\n' > "$dir/bin/curl"
   chmod +x "$dir/compose" "$dir/bin/docker" "$dir/bin/node" "$dir/bin/curl"
   STATUS=0
-  OUT="$(PATH="$dir/bin:$PATH" make -s -C "$ROOT" -f "$makefile" "$target" "COMPOSE=$dir/compose" \
+  # Unquoted on purpose: $target may hold make variables.
+  # shellcheck disable=SC2086
+  OUT="$(PATH="$dir/bin:$PATH" make -s -C "$ROOT" -f "$makefile" $target "COMPOSE=$dir/compose" \
     "ENV_FILE=$dir/env" "ENV_LOCAL_FALLBACK=$dir/no-fallback" HEALTH_TIMEOUT=2 HEALTH_INTERVAL=1 2>&1)" || STATUS=$?
   LOG="$(cat "$dir/calls.log" 2>/dev/null || true)"
 }
@@ -359,6 +362,8 @@ PROD_BAD="triologue-api running unhealthy
 $DEV_UP"
 
 # b_stack <makefile> <target> <compose mode> <states> <ok|fail> <output substring> <migrate yes|no>
+# The compose calls are checked too: the dev targets start their own services
+# and migrate with the dev compose file, make status starts and migrates nothing.
 b_stack() {
   local mf="$1" target="$2" mode="$3" states="$4" want="$5" text="$6" migrate="$7" bad=0 ran=no
   invoke_stack "$target" "$mode" "$states" "$mf"
@@ -367,6 +372,15 @@ b_stack() {
   if ! grep -qF -- "$text" <<< "$OUT"; then echo "output lacks '$text': $OUT"; bad=1; fi
   if grep -q 'prisma migrate deploy' <<< "$LOG"; then ran=yes; fi
   if [ "$ran" != "$migrate" ]; then echo "migration ran: $ran, expected $migrate"; bad=1; fi
+  local up want_up="" migrations
+  case "$target" in
+    dev | _dev) want_up="-f docker-compose.dev.yml up -d --build postgres redis api" ;;
+    dev-full) want_up="-f docker-compose.dev.yml up -d --build" ;;
+  esac
+  up="$(grep -E '(^| )up ' <<< "$LOG" || true)"
+  if [ "$up" != "$want_up" ]; then echo "compose up calls '$up', expected '$want_up'"; bad=1; fi
+  migrations="$(grep 'prisma migrate' <<< "$LOG" | grep -v '^-f docker-compose.dev.yml run ' || true)"
+  if [ -n "$migrations" ]; then echo "migration without the dev compose file: $migrations"; bad=1; fi
   return "$bad"
 }
 
@@ -387,6 +401,10 @@ make status finds the dev containers|status|ok|DEV_UP|ok|HEALTHY|no
 make status fails on an unhealthy dev api|status|ok|DEV_API_BAD|fail|triologue-dev-api: ERROR unhealthy|no
 make status fails on a dead dev frontend|status|ok|DEV_FRONTEND_DEAD|fail|triologue-dev-frontend: ERROR exited|no
 make status checks production when a production container exists|status|ok|PROD_BAD|fail|triologue-api: ERROR unhealthy|no
+make dev checks the dev stack although a production container exists|dev|ok|PROD_BAD|ok|HEALTHY|yes
+make status STATUS_STACK=dev checks dev although a production container exists|status STATUS_STACK=dev|ok|PROD_BAD|ok|HEALTHY|no
+make status STATUS_STACK=prod checks production although only dev containers exist|status STATUS_STACK=prod|ok|DEV_UP|fail|triologue-api: ERROR container not found|no
+make status refuses an unknown STATUS_STACK|status STATUS_STACK=production|ok|DEV_UP|fail|STATUS_STACK must be empty, prod or dev (got 'production')|no
 CASES
 
 # Controls for the dev stack: a tolerated migration failure, and a `make dev`

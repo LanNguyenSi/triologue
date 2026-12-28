@@ -65,7 +65,10 @@
 #     proxy_max_temp_file_size 0; the /api/ block may not.
 # Accepted residual: a non-canonical spelling that does not hit the files
 # location, such as a token written into the path (%3Fft=, ;ft=) or
-# /api/Files/, is logged by the default format.
+# /api/Files/, is logged by the default format. So is the query of a request
+# nginx answers before it picks a location (TRACE, a missing Host header, a
+# request line or header it cannot accept), and a Referer that holds a file URL
+# is logged as sent, by either format.
 # Needs python3 for the structural checks. If nginx is on PATH the test also
 # runs nginx -t against a wrapper that includes each file inside http {}; the
 # wrapper lives in its own mktemp -d directory, removed by an EXIT trap. The
@@ -138,7 +141,7 @@ done
 # and predicate message branches must also
 # print a FAIL line with a substring of that branch's message, so the branch
 # that fired is pinned and not just the fact that some FAIL fired.
-EXPECTED_REJECT_FIXTURES=29
+EXPECTED_REJECT_FIXTURES=30
 seen=0
 
 # The distinguishing substring each of those fixtures' FAIL line must hold,
@@ -157,7 +160,7 @@ expected_fail_text() {
       printf 'directly holds nested taker location' ;;
     proxy_nested_in_predicate)
       printf 'which is no plain prefix' ;;
-    files_error_log_no_level | files_error_log_second_info)
+    files_error_log_no_level | files_error_log_second_info | files_error_log_error_level)
       printf 'must name the level' ;;
     files_temp_file_size_nonzero)
       printf 'must be 0' ;;

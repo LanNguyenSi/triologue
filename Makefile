@@ -140,7 +140,7 @@ backup-freshness: ## Alarm if the newest backup is stale or empty (see scripts/c
 
 # `make status` checks the production containers. When none of them exists but
 # dev containers do (make dev / make dev-full), it checks the dev stack instead.
-# STATUS_STACK=prod or dev picks one; DEV_FRONTEND (default: the dev frontend if
+# STATUS_STACK=prod or dev picks one (any other value fails); DEV_FRONTEND (default: the dev frontend if
 # its container exists) lets `make dev` leave a frontend it did not start out.
 DEV_FRONTEND ?= auto
 
@@ -149,6 +149,10 @@ status: ## Wait for health and report (non-zero if not healthy); finds the dev s
 	@set -e; \
 	found() { for c in "$$@"; do if docker inspect --type container "$$c" >/dev/null 2>&1; then return 0; fi; done; return 1; }; \
 	stack="$(STATUS_STACK)"; \
+	case "$$stack" in \
+		""|prod|dev) ;; \
+		*) echo "STATUS_STACK must be empty, prod or dev (got '$$stack')" >&2; exit 2 ;; \
+	esac; \
 	if [ -z "$$stack" ]; then \
 		stack=prod; \
 		if ! found triologue-api triologue-frontend triologue-postgres triologue-redis \

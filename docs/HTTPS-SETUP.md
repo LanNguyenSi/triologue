@@ -322,8 +322,10 @@ location also sets `proxy_max_temp_file_size 0;` (a large response is
 never spooled to disk, which logs a warning) and `error_log ... crit;`.
 What is lost: the reason of an upstream error on a file request (api down,
 timeout, closed connection) is not logged. The access log still shows the
-failed request without the query, with its status. Messages of level `crit`
-and above still carry the request line.
+failed request without the query, with its status. nginx also holds the
+connection to the api while a slow client downloads, so an api restart during
+that time cuts the download short. Messages of level `crit` and above still
+carry the request line.
 
 Proxy hops: 1. This server block sends `/api/` and `/socket.io/` straight to
 `localhost:4001`, so set `TRUST_PROXY_HOPS=1` in `.env`; it appends to
