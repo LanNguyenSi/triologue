@@ -28,7 +28,9 @@ it("does not keep the process alive", () => {
   const spy = jest.spyOn(global, "setInterval");
   createExpiringMap<number>(1, (v) => v);
   const timer = spy.mock.results[0].value as NodeJS.Timeout;
-  expect(timer.hasRef()).toBe(false);
+  const keepsAlive = timer.hasRef();
+  // Cleared before the assertion, so a ref'ed timer fails instead of hanging.
   clearInterval(timer);
   spy.mockRestore();
+  expect(keepsAlive).toBe(false);
 });
