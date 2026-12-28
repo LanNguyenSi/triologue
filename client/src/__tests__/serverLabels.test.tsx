@@ -6,7 +6,7 @@
  * a general word for a value it does not know, and never the value itself.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { LanguageProvider } from "../contexts/LanguageContext";
 import { ThemeProvider } from "../contexts/ThemeContext";
@@ -18,6 +18,7 @@ const server = vi.hoisted(() => ({
   inbox: [] as unknown[],
   approvals: [] as unknown[],
   activity: [] as unknown[],
+  activityQueries: [] as unknown[],
 }));
 
 vi.mock("../stores/authStore", () => ({
@@ -30,7 +31,10 @@ vi.mock("../stores/notificationStore", () => ({
     selector({ loadInbox: vi.fn() }),
 }));
 vi.mock("../services/auditApi", () => ({
-  fetchProjectActivity: async () => ({ items: server.activity, totalCount: server.activity.length }),
+  fetchProjectActivity: async (_projectId: string, query: unknown) => {
+    server.activityQueries.push(query);
+    return { items: server.activity, totalCount: server.activity.length };
+  },
 }));
 vi.mock("../lib/apiClient", () => ({
   apiClient: async (url: string) => ({
@@ -199,5 +203,11 @@ describe.each([
       lang === "de" ? "Alle Aktionen" : "All Actions",
       ...actions.map((row) => row[column]),
     ]);
+
+    // The label is translated, the request carries the server's own value.
+    fireEvent.click(screen.getByRole("option", { name: actions[0][column] }));
+    await waitFor(() =>
+      expect(server.activityQueries.at(-1)).toMatchObject({ action: actions[0][0] }),
+    );
   });
 });
