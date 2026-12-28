@@ -21,8 +21,8 @@
 #   - docker-compose.yml api sets TRUST_PROXY_HOPS with the default 2 (Traefik
 #     and the frontend nginx in front of the api), so req.ip and the IP-keyed
 #     rate limiters see the client address, not the Traefik address;
-#   - every Makefile wait-healthy.sh invocation lists triologue-redis, so a
-#     broken Redis fails `make status` (the api answers 200 "degraded" on a
+#   - every Makefile wait-healthy.sh invocation lists its stack's redis
+#     container, so a broken Redis fails `make status` (the api answers 200 "degraded" on a
 #     Redis outage on purpose, so the api healthcheck cannot catch it alone).
 # The api healthcheck in docker-compose.yml replaces the image HEALTHCHECK
 # entirely, so the start period must be repeated there; check_trust_proxy is
@@ -97,10 +97,18 @@ check_entrypoint() {
 }
 
 check_makefile() {
-  local file="$1" found=0 bad=0 line name
+  local file="$1" found=0 bad=0 line name names
   while IFS= read -r line; do
-    found=$((found + 1))
-    for name in triologue-api triologue-frontend triologue-postgres triologue-redis; do
+    # The dev stack has its own names; its frontend is a variable argument,
+    # because `make dev` starts none.
+    case "$line" in
+      *triologue-dev-*) names="triologue-dev-api triologue-dev-postgres triologue-dev-redis" ;;
+      *)
+        found=$((found + 1))
+        names="triologue-api triologue-frontend triologue-postgres triologue-redis"
+        ;;
+    esac
+    for name in $names; do
       if ! printf '%s\n' "$line" | grep -q "$name"; then
         echo "wait-healthy.sh invocation is missing $name"
         bad=1
@@ -321,6 +329,13 @@ if out="$(check_makefile "$mut/Makefile-no-redis" 2>&1)"; then
   fail "control: makefile check passed a Makefile without triologue-redis"
 else
   pass "control: makefile check fails a Makefile without triologue-redis"
+fi
+# shellcheck disable=SC2016
+sed 's/ triologue-dev-redis \$\$frontend/ $$frontend/' "$MAKEFILE" > "$mut/Makefile-no-dev-redis"
+if out="$(check_makefile "$mut/Makefile-no-dev-redis" 2>&1)"; then
+  fail "control: makefile check passed a Makefile without triologue-dev-redis"
+else
+  pass "control: makefile check fails a Makefile without triologue-dev-redis"
 fi
 
 # dev api lifecycle controls: the dev file is checked by the same guards as prod.

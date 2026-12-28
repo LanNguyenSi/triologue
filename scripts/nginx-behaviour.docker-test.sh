@@ -11,7 +11,14 @@
 #      secret-in-query string: the app itself sends a short-lived
 #      ?ft=<file token>, and the log drops the query whatever it holds);
 #      a request outside /api/files/ still logs its query, so the log check is
-#      not vacuous.
+#      not vacuous. The log is the container's stdout and stderr, so the error
+#      log counts too: a response larger than the proxy buffers, read slowly,
+#      and an upstream that closes without answering put no query of a
+#      /api/files/ request there (the same two requests under /api/ do, which
+#      shows the check is not vacuous), the failed request stays in the access
+#      log with its status, the large response arrives complete without a
+#      temporary file, and a slowly sent response reaches the client before
+#      the upstream has finished.
 # nginx/traefik.conf and client/nginx.conf, a third invariant:
 #   3. every response from a location that serves the SPA from disk carries
 #      Strict-Transport-Security, X-Content-Type-Options and X-Frame-Options
@@ -45,6 +52,8 @@
 #   NGINX_BEHAVIOUR_REQUIRE_DOCKER=1   fail instead of skipping when no docker
 #                                      daemon answers (the CI job sets it)
 #   NGINX_BEHAVIOUR_ONLY=<substring>   only the configs whose path contains it
+#   NGINX_BEHAVIOUR_PREFIX=<name>      prefix of the container, network and
+#                                      image names (default nginxbeh)
 #   NGINX_BEHAVIOUR_MUTATE=<mutation>  negative control: test a mutated copy of
 #                                      every selected config; the run must FAIL
 #                                      (exit 1). Mutations:
@@ -93,7 +102,7 @@ fi
 TMP_ROOT="${TMPDIR:-/tmp}"
 TMP_ROOT="${TMP_ROOT%/}"
 WORK="$(mktemp -d "$TMP_ROOT/nginx-behaviour.XXXXXX")"
-RUN_ID="nginxbeh-$$-$(date +%s)"
+RUN_ID="${NGINX_BEHAVIOUR_PREFIX:-nginxbeh}-$$-$(date +%s)"
 BUILT_IMAGE="$RUN_ID-image"
 CREATED_CONTAINERS=()
 CREATED_NETWORKS=()
@@ -137,12 +146,22 @@ cat > "$WORK/stub.conf" << 'STUB'
 server {
     listen 3001;
     client_max_body_size 0;
+    # A response larger than nginx's proxy buffers, at once and slowly.
+    location = /api/big { alias /usr/share/nginx/html/big.bin; }
+    location = /api/files/big { alias /usr/share/nginx/html/big.bin; }
+    location = /api/files/slow { alias /usr/share/nginx/html/big.bin; limit_rate 4m; }
+    # An upstream that closes the connection without an answer.
+    location = /api/dead { return 444; }
+    location = /api/files/dead { return 444; }
     location / {
         default_type text/plain;
         return 200 "STUB method=$request_method uri=$request_uri\n";
     }
 }
 STUB
+
+head -c 16777216 /dev/urandom > "$WORK/big.bin"
+chmod 644 "$WORK/big.bin"
 
 mutate_config() { # mutate_config <src> <dst>
   local src="$1" dst="$2"
@@ -184,6 +203,7 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   CREATED_CONTAINERS+=("$stub")
   docker create --name "$stub" --network "$net" --network-alias "$api_host" "$IMAGE" > /dev/null
   docker cp "$WORK/stub.conf" "$stub:/etc/nginx/conf.d/default.conf"
+  docker cp "$WORK/big.bin" "$stub:/usr/share/nginx/html/big.bin"
   docker start "$stub" > /dev/null
 
   CREATED_CONTAINERS+=("$ngx")
@@ -269,26 +289,77 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   # A request outside /api/files/ keeps the default format, query included.
   status "$scheme://127.0.0.1/api/other?plain=VISIBLE456" > /dev/null
 
+  # A response larger than the proxy buffers, read slowly, under /api/files/:
+  # it arrives complete, and nginx never spools it to a temporary file (the
+  # temp directory is empty until the first response is spooled).
+  local want got spooled out
+  # The reader takes nothing for two seconds, so curl stops reading the socket
+  # and nginx holds more of the response than its buffers take.
+  slow_read() { # slow_read <url> <file>; prints the status
+    docker exec "$ngx" sh -c 'url=$1; out=$2; shift 2; "$@" -o - -w "%{stderr}%{http_code}" "$url" 2> /tmp/code | { sleep 2; cat > "$out"; }; cat /tmp/code' \
+      sh "$1" "$2" "${curl_base[@]}" || true
+  }
+  want="$(docker exec "$stub" sha256sum /usr/share/nginx/html/big.bin | awk '{print $1}')"
+  out="$(slow_read "$scheme://127.0.0.1/api/files/big?token=SECRET123" /tmp/got)"
+  got="$(docker exec "$ngx" sha256sum /tmp/got 2> /dev/null | awk '{print $1}' || true)"
+  if [ "$out" = 200 ] && [ -n "$want" ] && [ "$got" = "$want" ]; then
+    pass "large /api/files/ response arrives complete for a slow client"
+  else
+    fail "large /api/files/ response: status $out, sha256 '$got' (want 200 and '$want')"
+  fi
+  spooled="$(temp_entries "$ngx")"
+  if [ "$spooled" = 0 ]; then pass "large /api/files/ response is not spooled to a temporary file"; else fail "large /api/files/ response left $spooled entries under proxy_temp"; fi
+  # Streaming: the first byte arrives long before a slowly sent response ends.
+  out="$(req -o /dev/null -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' "$scheme://127.0.0.1/api/files/slow?token=SECRET123")"
+  if awk '{ exit !($1 == 200 && $2 == 16777216 && $4 >= 1.5 && $3 < $4 / 3) }' <<< "$out"; then
+    pass "slowly sent /api/files/ response streams to the client"
+  else
+    fail "slowly sent /api/files/ response: status, bytes, first byte, total = $out"
+  fi
+  # An upstream that does not answer.
+  code="$(status "$scheme://127.0.0.1/api/files/dead?token=SECRET123")"
+  if [ "$code" = 502 ]; then pass "GET /api/files/dead -> 502"; else fail "GET /api/files/dead -> $code (want 502)"; fi
+
+  # The same two requests outside /api/files/: they must reach the error log
+  # with their query, or the check of the log below proves nothing.
+  slow_read "$scheme://127.0.0.1/api/big?plain=CTRLBIG789" /tmp/got-ctrl > /dev/null
+  status "$scheme://127.0.0.1/api/dead?plain=CTRLDEAD789" > /dev/null
+
   local log files_lines
   sleep 0.5
-  log="$(docker logs "$ngx" 2> /dev/null || true)"
+  log="$(docker logs "$ngx" 2>&1 || true)"
   files_lines="$(printf '%s\n' "$log" | grep -c '/api/files/x' || true)"
   if [ "$files_lines" -ge 3 ]; then pass "access log has $files_lines /api/files/x lines"; else fail "access log has $files_lines /api/files/x lines (want >= 3)"; fi
   if printf '%s\n' "$log" | grep -q 'SECRET123'; then
-    fail "SECRET123 found in nginx access log"
-    printf '%s\n' "$log" | grep 'SECRET123' | head -n 3 | sed 's/^/    /'
+    fail "SECRET123 found in the container log"
+    printf '%s\n' "$log" | grep 'SECRET123' | head -n 5 | cut -c 1-260 | sed 's/^/    /'
   else
-    pass "no SECRET123 in access log"
+    pass "no SECRET123 in the container log (stdout and stderr)"
   fi
-  if printf '%s\n' "$log" | grep '/api/files/x' | grep -q 'token='; then
-    fail "token= found in a /api/files/ access log line"
+  if printf '%s\n' "$log" | grep '/api/files/' | grep -q 'token='; then
+    fail "token= found in a /api/files/ log line"
   else
-    pass "no token= in /api/files/ access log lines"
+    pass "no token= in /api/files/ log lines"
+  fi
+  if grep -q '"GET /api/files/dead HTTP/[0-9.]*" 502 ' <<< "$log"; then
+    pass "access log shows the failed /api/files/ request with its status"
+  else
+    fail "access log has no 502 line for /api/files/dead"
   fi
   if printf '%s\n' "$log" | grep -q 'plain=VISIBLE456'; then
     pass "non-files request still logs its query (log check not vacuous)"
   else
     fail "non-files request did not log its query; the log check would be vacuous"
+  fi
+  if grep -q '\[warn\].*buffered to a temporary file.*plain=CTRLBIG789' <<< "$log"; then
+    pass "the large response under /api/ logs the buffering warning with its query"
+  else
+    fail "no buffering warning for /api/big; the large-response check would be vacuous"
+  fi
+  if grep -q '\[error\].*plain=CTRLDEAD789' <<< "$log"; then
+    pass "the dead upstream under /api/ logs an error with its query"
+  else
+    fail "no error line for /api/dead; the dead-upstream check would be vacuous"
   fi
 
   # 3. Security headers (the two frontend configs): files nginx
@@ -377,6 +448,11 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   check_runtime "$ngx" "$scheme"
 
   cleanup
+}
+
+# Files and directories nginx created for spooled proxy responses.
+temp_entries() { # temp_entries <container>
+  docker exec "$1" sh -c 'find /var/cache/nginx/proxy_temp -mindepth 1 2> /dev/null | wc -l' | tr -d ' '
 }
 
 # One line per process of the container: pid, uid (all four ids), effective

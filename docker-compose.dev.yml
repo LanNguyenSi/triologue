@@ -109,7 +109,7 @@ services:
       timeout: 10s
       retries: 3
       # The same 300s as the api healthcheck in docker-compose.yml and the
-      # image (the reason is recorded there). No dev target waits on it.
+      # image (the reason is recorded there). The dev targets wait on it.
       start_period: 300s
     # No memory limit here on purpose; the reason is recorded with the api
     # service of docker-compose.yml (an unmeasured ceiling on a Node 22 process

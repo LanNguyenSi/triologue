@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-28T16:11:01Z, Re-verified after the file log settings, the dev targets of the Makefile and the environment examples changed. Re-stamped: bootstrap-seed-and-default-identities.md, secrets-and-encryption-keys.md.
+
 - 2026-12-28T15:15:38Z, Re-verified after the client's labels for inbox, approval and activity values were translated. Re-stamped: approvals-lifecycle.md, self-delete-data-retention.md.
 
 - 2026-12-28T14:56:48Z, the message route sweeps its two in-memory maps and the API description is switchable (`server/src/routes/agents.ts`, `server/src/index.ts`, `docker-compose.yml`, `Makefile`, both `.env.example`): the claims that cite these files were read against the change and hold; citations of `.env.example`, `index.ts` and two old ones of `Makefile` moved to the right lines. Re-stamped: agent-integration-surfaces.md, approvals-lifecycle.md, auth-and-authz-boundaries.md, bootstrap-seed-and-default-identities.md, integration-oauth-and-token-scopes.md, mcp-tool-acl.md, prisma-data-model-invariants.md, room-message-lifecycle.md, secrets-and-encryption-keys.md.
