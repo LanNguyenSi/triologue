@@ -107,6 +107,8 @@ services:
       # frontend nginx. Set TRUST_PROXY_HOPS=1 in .env when a host proxy (Caddy,
       # nginx) sends /api straight to localhost:4001. See docs/environment.md.
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-2}
+      # /api/docs and /api/openapi.yaml answer 404 in production unless this is "true".
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-}
     # Loopback only: the API is reached through Traefik/TLS (frontend proxy); host-local
     # consumers (agent gateway, reverse proxies) use localhost:4001. See docs/deployment.md.
     ports:
