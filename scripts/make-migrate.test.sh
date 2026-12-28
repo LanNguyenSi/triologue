@@ -8,6 +8,9 @@
 # keep it off. With the opt-in a failing second deploy still fails the target
 # (the recipe's set -e). The target runs with COMPOSE pointed at a stub that
 # logs every call's arguments and fails on demand, so no Docker is needed.
+# Also covers restart-api, and `make dev`, `make dev-full` and `make status`
+# against the dev stack: they wait for the containers' health and fail on an
+# unhealthy container or a failing migration.
 # Negative controls run the same checks against mutated Makefile copies in a
 # temp dir, so a check weakened to always-true fails this script.
 #   bash scripts/make-migrate.test.sh
@@ -305,6 +308,102 @@ if cmp -s "$mut_ra/Makefile-no-status-wait" "$MAKEFILE"; then
   exit 2
 fi
 control_case "a restart-api that does not wait for health through status" b_restart_reaches_status "$mut_ra/Makefile-no-status-wait"
+
+# ── make dev, make dev-full and make status on the dev stack ────────────────
+#
+# The compose stub logs the calls, a docker stub on PATH answers `inspect` from
+# a state file (lines "name status health"; a name not listed does not exist),
+# and a node stub stands in for the .env helper. .env is a file in the temp dir.
+
+# invoke_stack <target> <compose mode> <states> [makefile]
+invoke_stack() {
+  local target="$1" mode="$2" states="$3" makefile="${4:-$MAKEFILE}" dir
+  dir="$(mktemp -d "$WORKDIR/case.XXXXXXXX")"
+  printf '%s' "$mode" > "$dir/mode"
+  cp "$STUB" "$dir/compose"
+  mkdir "$dir/bin"
+  printf '%s\n' "$states" > "$dir/states"
+  cat > "$dir/bin/docker" <<'DOCKER_EOF'
+#!/usr/bin/env bash
+states="$(dirname "$0")/../states"
+name="${*: -1}"
+line="$(awk -v n="$name" '$1 == n' "$states")"
+[ -n "$line" ] || exit 1
+read -r _ status health <<< "$line"
+[ "$2" = "--type" ] || echo "$status $health 0"
+DOCKER_EOF
+  printf '#!/bin/sh\nexit 0\n' > "$dir/bin/node"
+  printf '#!/bin/sh\nexit 1\n' > "$dir/bin/curl"
+  chmod +x "$dir/compose" "$dir/bin/docker" "$dir/bin/node" "$dir/bin/curl"
+  STATUS=0
+  OUT="$(PATH="$dir/bin:$PATH" make -s -C "$ROOT" -f "$makefile" "$target" "COMPOSE=$dir/compose" \
+    "ENV_FILE=$dir/env" "ENV_LOCAL_FALLBACK=$dir/no-fallback" HEALTH_TIMEOUT=2 HEALTH_INTERVAL=1 2>&1)" || STATUS=$?
+  LOG="$(cat "$dir/calls.log" 2>/dev/null || true)"
+}
+
+# The table below reads these by name.
+# shellcheck disable=SC2034
+DEV_UP="triologue-dev-api running healthy
+triologue-dev-postgres running healthy
+triologue-dev-redis running healthy"
+# shellcheck disable=SC2034
+DEV_UP_FULL="$DEV_UP
+triologue-dev-frontend running none"
+# shellcheck disable=SC2034
+DEV_API_BAD="${DEV_UP_FULL/triologue-dev-api running healthy/triologue-dev-api running unhealthy}"
+# shellcheck disable=SC2034
+DEV_FRONTEND_DEAD="$DEV_UP
+triologue-dev-frontend exited none"
+# shellcheck disable=SC2034
+PROD_BAD="triologue-api running unhealthy
+$DEV_UP"
+
+# b_stack <makefile> <target> <compose mode> <states> <ok|fail> <output substring> <migrate yes|no>
+b_stack() {
+  local mf="$1" target="$2" mode="$3" states="$4" want="$5" text="$6" migrate="$7" bad=0 ran=no
+  invoke_stack "$target" "$mode" "$states" "$mf"
+  if [ "$want" = ok ] && [ "$STATUS" -ne 0 ]; then echo "exit code $STATUS, expected 0: $OUT"; bad=1; fi
+  if [ "$want" = fail ] && [ "$STATUS" -eq 0 ]; then echo "exit code 0, expected non-zero"; bad=1; fi
+  if ! grep -qF -- "$text" <<< "$OUT"; then echo "output lacks '$text': $OUT"; bad=1; fi
+  if grep -q 'prisma migrate deploy' <<< "$LOG"; then ran=yes; fi
+  if [ "$ran" != "$migrate" ]; then echo "migration ran: $ran, expected $migrate"; bad=1; fi
+  return "$bad"
+}
+
+HEALTHY="all containers up and healthy"
+while IFS='|' read -r label target mode states want text migrate; do
+  if [ "$text" = HEALTHY ]; then text="$HEALTHY"; fi
+  guard_case "$label" b_stack "$MAKEFILE" "$target" "$mode" "${!states}" "$want" "$text" "$migrate"
+done <<'CASES'
+make dev with healthy containers succeeds, without a frontend|dev|ok|DEV_UP|ok|HEALTHY|yes
+make dev ignores a stopped frontend of an earlier dev-full|dev|ok|DEV_FRONTEND_DEAD|ok|HEALTHY|yes
+make dev fails on an unhealthy api, before the migration|dev|ok|DEV_API_BAD|fail|triologue-dev-api: ERROR unhealthy|no
+make dev fails when the migration fails|dev|fail-all-deploys|DEV_UP|fail|STUB deploy error|yes
+make dev-full with healthy containers succeeds|dev-full|ok|DEV_UP_FULL|ok|Frontend: http://localhost:3000|yes
+make dev-full fails on a dead frontend|dev-full|ok|DEV_FRONTEND_DEAD|fail|triologue-dev-frontend: ERROR exited|no
+make dev-full fails when the frontend container is missing|dev-full|ok|DEV_UP|fail|triologue-dev-frontend: ERROR container not found|no
+make dev-full fails when the migration fails|dev-full|fail-all-deploys|DEV_UP_FULL|fail|STUB deploy error|yes
+make status finds the dev containers|status|ok|DEV_UP|ok|HEALTHY|no
+make status fails on an unhealthy dev api|status|ok|DEV_API_BAD|fail|triologue-dev-api: ERROR unhealthy|no
+make status fails on a dead dev frontend|status|ok|DEV_FRONTEND_DEAD|fail|triologue-dev-frontend: ERROR exited|no
+make status checks production when a production container exists|status|ok|PROD_BAD|fail|triologue-api: ERROR unhealthy|no
+CASES
+
+# Controls for the dev stack: a tolerated migration failure, and a `make dev`
+# that does not wait for health.
+# The controls call _dev itself: `make dev` starts it through a sub-make that
+# reads the real Makefile, not the mutated copy.
+mut_dev="$WORKDIR/mutated-dev"
+mkdir -p "$mut_dev"
+# shellcheck disable=SC2016
+sed 's/^\(\t@$(MAKE) migrate COMPOSE=.*\)$/\1 || true/' "$MAKEFILE" > "$mut_dev/Makefile-migrate-tolerated"
+# shellcheck disable=SC2016
+sed '/^\t@$(MAKE) status STATUS_STACK=dev/d' "$MAKEFILE" > "$mut_dev/Makefile-no-dev-wait"
+for f in "$mut_dev"/Makefile-*; do
+  if cmp -s "$f" "$MAKEFILE"; then echo "ERROR: control $(basename "$f"): the mutation changed nothing" >&2; exit 2; fi
+done
+control_case "a make dev that tolerates a failing migration" b_stack "$mut_dev/Makefile-migrate-tolerated" _dev fail-all-deploys "$DEV_UP" fail "STUB deploy error" yes
+control_case "a make dev that does not wait for health" b_stack "$mut_dev/Makefile-no-dev-wait" _dev ok "$DEV_API_BAD" fail "ERROR unhealthy" no
 
 # ── Negative controls: each check must fail on a mutated copy ───────────────
 

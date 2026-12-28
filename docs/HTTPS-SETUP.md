@@ -46,6 +46,17 @@ compile-time arg, not read from `.env`) to that bare origin, e.g.
 `VITE_API_URL: "https://api.your.domain"` (no `/api` suffix). Then rebuild the
 frontend.
 
+## Before any option: the `traefik` network
+
+`docker-compose.yml` declares an external Docker network named `traefik`
+and attaches the `frontend` service to it, so the stack does not start while
+that network is missing. Create it once per host before you follow Option A,
+B, C or D, also on a host that runs no Traefik:
+
+```bash
+docker network create traefik
+```
+
 ## Option A: Traefik
 
 The `docker-compose.yml` ships these labels on the `frontend` service (router name `triologue`):
@@ -81,8 +92,6 @@ effect for every way of starting the stack, see
 If you don't yet have Traefik on the host, install it first (one-time):
 
 ```bash
-docker network create traefik
-
 cat > /opt/traefik/traefik.yml << 'EOF'
 entryPoints:
   web:
@@ -281,6 +290,10 @@ server {
   location ^~ /api/files/ {
     access_log /var/log/nginx/access.log files_without_query;
     absolute_redirect off;
+    # The error log writes the whole request line: do not spool responses to
+    # disk (that logs a warning) and log errors here only from crit.
+    proxy_max_temp_file_size 0;
+    error_log /var/log/nginx/error.log crit;
     proxy_pass http://localhost:4001;
   }
   location /socket.io/ {
@@ -303,6 +316,14 @@ the top of this file before the first `server` block, because Debian's
 nginx includes files from `sites-enabled/` inside the `http {}` block of
 `nginx.conf` (the `nginx -t` run above rejects it if that is wrong for
 your layout).
+
+nginx's error log writes the request line with its query, so the files
+location also sets `proxy_max_temp_file_size 0;` (a large response is
+never spooled to disk, which logs a warning) and `error_log ... crit;`.
+What is lost: the reason of an upstream error on a file request (api down,
+timeout, closed connection) is not logged. The access log still shows the
+failed request without the query, with its status. Messages of level `crit`
+and above still carry the request line.
 
 Proxy hops: 1. This server block sends `/api/` and `/socket.io/` straight to
 `localhost:4001`, so set `TRUST_PROXY_HOPS=1` in `.env`; it appends to

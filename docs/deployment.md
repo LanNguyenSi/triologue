@@ -47,7 +47,10 @@ changed settings; use `make update` for that.
 `triologue-postgres` and `triologue-redis` containers, polling every
 `HEALTH_INTERVAL` seconds
 (default 5) for at most `HEALTH_TIMEOUT` seconds (default 360; override either
-on the command line, for example `make status HEALTH_TIMEOUT=60`), and exits
+on the command line, for example `make status HEALTH_TIMEOUT=60`). When none
+of those four containers exists but dev containers do, it checks the dev stack
+instead (`triologue-dev-api`, `-postgres`, `-redis`, and `-frontend` where that
+container exists); `STATUS_STACK=prod` or `STATUS_STACK=dev` picks one. It exits
 non-zero in any of these cases:
 
 - the run state (`docker inspect` `.State.Status`) is read first and the
@@ -156,16 +159,18 @@ which does the waiting.
 external Docker network named `traefik` (`networks.traefik.external: true`)
 that the `frontend` service joins for TLS termination, and it does not
 publish the frontend port directly. Create that network once per host
-(`docker network create traefik`) and have a Traefik instance attached to it
-before running `make up`; the compose file carries the Traefik router labels
-for the default domain (`opentriologue.ai`). The frontend nginx
+(`docker network create traefik`) before running `make up`, also on a host
+that runs no Traefik, because the stack does not start without it. Where
+Traefik terminates TLS, attach the Traefik instance to it; the compose file
+carries the Traefik router labels for the default domain (`opentriologue.ai`).
+The other TLS options are in [HTTPS setup](HTTPS-SETUP.md). The frontend nginx
 (`nginx/traefik.conf`) sets `Strict-Transport-Security`, `X-Content-Type-Options`
 and `X-Frame-Options` on the SPA responses it serves from disk, and the api
 sets its own on `/api` responses, so no header is sent twice. The TLS template (`client/nginx.conf`, not used in production) follows the same rule with the same values, and the same checks hold it to it. For local development without
 Traefik, use `make dev` or `make dev-full` (`docker-compose.dev.yml`) instead;
 that file is its own compose project (`name: triologue-dev`) with its own
 container names (`triologue-dev-*`), network (`triologue-dev-network`) and
-volumes (including `triologue-dev_uploads_data`, the dev api's `/app/uploads`; the dev stack does not use the host's `server/uploads` and needs no `chown`), so it never recreates the production containers. See the
+volumes (including `triologue-dev_uploads_data`, the dev api's `/app/uploads`; the dev stack does not use the host's `server/uploads` and needs no `chown`), so it never recreates the production containers. Both dev targets wait with `make status` for the dev containers to be healthy, then run the migration, and fail when a container does not become healthy or the migration fails. See the
 [README quick start](../README.md#quick-start).
 
 Requires: Docker, PostgreSQL via the `postgres` service (`docker-compose.yml`
@@ -499,9 +504,11 @@ no-cache build: `pre_update` executes against the pre-pull tree, so a build
 there would compile the old commit, and the deploy system builds the pulled
 commit itself after the pull.
 
-When the cache itself is suspect, for example after a security update in the
-base images (for example `node:22-slim`, `node:24-alpine`, `nginx:alpine`) or when a stale layer seems to
-survive deploys, force a full rebuild on the server, after the deploy has
+The Dockerfiles pin their base images (`node:22-slim`, `node:24-alpine`,
+`nginx:alpine`) by digest, so a base image changes only through a new digest in
+a commit, for example for a security update; no rebuild on the server picks up
+a newer image by itself. When the cache itself is suspect, for example when a
+stale layer seems to survive deploys, force a full rebuild on the server, after the deploy has
 pulled the new commit, from the repository root:
 
 ```bash
@@ -509,8 +516,8 @@ docker compose -f docker-compose.yml build --pull --no-cache
 docker compose -f docker-compose.yml up -d
 ```
 
-`--pull` refreshes the base images before the build, `--no-cache` discards the
-cached layers. This is a manual operator step, not part of the relay flow: the
+`--pull` fetches the pinned digests again, `--no-cache` discards the cached
+layers. This is a manual operator step, not part of the relay flow: the
 relay config (`scripts/relay-config.test.sh` guards it) must never carry a
 compose build in `pre_update`, because that hook runs on the old tree.
 
@@ -519,6 +526,14 @@ The nginx proxy configs (`client/nginx.conf`, `client/nginx.default.conf`,
 `scripts/nginx-configs.test.sh` and at runtime, in a real nginx, by
 `scripts/nginx-behaviour.docker-test.sh` (upload limit, file-token
 logging and security headers, and the unprivileged runtime); CI runs both.
+
+In each of them `location /api/files/` keeps the file token out of the
+container log: the access log drops the query, a response is never spooled to
+a temporary file (`proxy_max_temp_file_size 0`, which would log a warning),
+and the error log takes only level `crit` and above there. What is lost: the
+reason of an upstream error on a file request (api down, timeout, closed
+connection) is not logged. The access log still shows the failed request with
+its status, and `make logs-api` shows what the api itself logged.
 
 ## Backups
 

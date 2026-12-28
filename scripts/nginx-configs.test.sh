@@ -60,7 +60,9 @@
 #     with a path that matches its location and nothing that rewrites $args,
 #   - every proxy_set_header and proxy_*_timeout of location ^~ /api/ also
 #     appears in location ^~ /api/files/ (Upgrade and Connection excepted),
-#   - the access log is never switched off anywhere in the file.
+#   - the access log is never switched off anywhere in the file,
+#   - the files location may also carry error_log, from level crit, and
+#     proxy_max_temp_file_size 0; the /api/ block may not.
 # Accepted residual: a non-canonical spelling that does not hit the files
 # location, such as a token written into the path (%3Fft=, ;ft=) or
 # /api/Files/, is logged by the default format.
@@ -127,14 +129,16 @@ done
 # other than the plain_prefix_*, joined_*, if_scoped_proxy_*,
 # nested_noregex_under_plain, nested_plain_under_noregex_with_nested_regex,
 # predicate_takes_plain_proxy, nested_regex_taker_under_noregex_proxy,
+# the files_error_log_*, files_temp_file_size_* and api_temp_file_size ones,
 # nested_predicate_taker_under_noregex_proxy and proxy_nested_in_predicate
 # ones keeps the ^~ of the base config.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
-# crash is not a refusal), and the fixture set must not be empty. The six
-# fixtures that exercise the nested and predicate message branches must also
+# crash is not a refusal), and the fixture set must not be empty. The
+# fixtures of the error-log directives and the six that exercise the nested
+# and predicate message branches must also
 # print a FAIL line with a substring of that branch's message, so the branch
 # that fired is pinned and not just the fact that some FAIL fired.
-EXPECTED_REJECT_FIXTURES=25
+EXPECTED_REJECT_FIXTURES=29
 seen=0
 
 # The distinguishing substring each of those fixtures' FAIL line must hold,
@@ -153,6 +157,12 @@ expected_fail_text() {
       printf 'directly holds nested taker location' ;;
     proxy_nested_in_predicate)
       printf 'which is no plain prefix' ;;
+    files_error_log_no_level | files_error_log_second_info)
+      printf 'must name the level' ;;
+    files_temp_file_size_nonzero)
+      printf 'must be 0' ;;
+    api_temp_file_size)
+      printf "'proxy_max_temp_file_size 0' inside location ^~ /api/ is not on the allow-list" ;;
     *) return 1 ;;
   esac
 }

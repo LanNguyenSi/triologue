@@ -10,7 +10,8 @@ keeps the next character literal. Directives end at `;`, blocks open at `{`
 and close at `}`, so two directives on one line, a directive spread over
 several lines, a commented-out directive and a respaced header look the same
 here as they do to nginx. It is not a full nginx parser: inside the two
-/api/ blocks only an allow-list of directives is accepted, rewrite and
+/api/ blocks only an allow-list of directives is accepted (the files block
+also takes error_log from level crit and proxy_max_temp_file_size 0), rewrite and
 error_page are refused anywhere in the file, if/return/set/break are refused
 at server level in the server that holds the /api/ blocks, an access_log path
 with a variable is refused, a proxied prefix location must carry ^~ or = at
@@ -74,6 +75,10 @@ API_BLOCK_ALLOWED = {
     "proxy_cache_bypass", "proxy_connect_timeout", "proxy_read_timeout",
     "proxy_send_timeout", "access_log", "absolute_redirect",
 }
+# Allowed in location ^~ /api/files/ only, and only in the form that keeps the
+# request line (which carries the ?ft= file token) out of the error log.
+FILES_BLOCK_ALLOWED = {"error_log", "proxy_max_temp_file_size"}
+QUIET_LEVELS = {"crit", "alert", "emerg"}
 FILE_REFUSED = {"rewrite", "error_page"}
 SERVER_REFUSED = {"if", "return", "set", "break"}
 
@@ -367,6 +372,14 @@ def check(rel, root, min_mb):
     for blk in [api_block] + files:
         for d in blk.walk():
             if d.name == "location" and d.args == ["^~", "/api/files/"]:
+                continue
+            if blk is not api_block and d.name in FILES_BLOCK_ALLOWED and not d.is_block:
+                if d.name == "error_log" and not (len(d.args) == 2 and d.args[1] in QUIET_LEVELS):
+                    bad("%s: line %d: '%s' inside location ^~ /api/files/ must name the level %s: at a lower level the error log writes the request line with the file token"
+                        % (rel, d.line, " ".join([d.name] + d.args), ", ".join(sorted(QUIET_LEVELS))))
+                elif d.name == "proxy_max_temp_file_size" and d.args != ["0"]:
+                    bad("%s: line %d: '%s' inside location ^~ /api/files/ must be 0: a response spooled to a temporary file logs a warning with the request line"
+                        % (rel, d.line, " ".join([d.name] + d.args)))
                 continue
             if d.name not in API_BLOCK_ALLOWED or d.is_block:
                 bad("%s: line %d: '%s' inside location %s is not on the allow-list of the /api/ blocks (%s); anything else can route a request around the body limit or the query-free log"

@@ -13,7 +13,7 @@
 #   make backup      dump + uploads archive → backups/
 #   make restore     Restore a backup (newest, or FILE=...): api stopped, committed at the end
 #   make logs        Tail all logs
-#   make status      Wait for health and report (non-zero if not healthy)
+#   make status      Wait for health and report (non-zero if not healthy); the dev stack when no production container exists
 #   make dev         Local backend stack (api+db+redis) on the dev project
 #   make dev-full    Full local stack incl. frontend :3000 on the dev project
 #
@@ -138,11 +138,37 @@ backup-freshness: ## Alarm if the newest backup is stale or empty (see scripts/c
 
 # ── Monitoring ──────────────────────────────────────────────────────────────
 
+# `make status` checks the production containers. When none of them exists but
+# dev containers do (make dev / make dev-full), it checks the dev stack instead.
+# STATUS_STACK=prod or dev picks one; DEV_FRONTEND (default: the dev frontend if
+# its container exists) lets `make dev` leave a frontend it did not start out.
+DEV_FRONTEND ?= auto
+
 .PHONY: status
-status: ## Wait for health and report (non-zero if not healthy)
-	@$(COMPOSE) ps
-	@echo ""
-	@HEALTH_TIMEOUT="$(HEALTH_TIMEOUT)" HEALTH_INTERVAL="$(HEALTH_INTERVAL)" ./scripts/wait-healthy.sh triologue-api triologue-frontend triologue-postgres triologue-redis
+status: ## Wait for health and report (non-zero if not healthy); finds the dev stack when no production container exists
+	@set -e; \
+	found() { for c in "$$@"; do if docker inspect --type container "$$c" >/dev/null 2>&1; then return 0; fi; done; return 1; }; \
+	stack="$(STATUS_STACK)"; \
+	if [ -z "$$stack" ]; then \
+		stack=prod; \
+		if ! found triologue-api triologue-frontend triologue-postgres triologue-redis \
+			&& found triologue-dev-api triologue-dev-frontend triologue-dev-postgres triologue-dev-redis; then \
+			stack=dev; \
+		fi; \
+	fi; \
+	if [ "$$stack" = "dev" ]; then \
+		echo "Dev stack ($(DEV_COMPOSE_FILE))"; \
+		$(COMPOSE) -f $(DEV_COMPOSE_FILE) ps; echo ""; \
+		frontend="$(DEV_FRONTEND)"; \
+		if [ "$$frontend" = "auto" ]; then \
+			frontend=""; \
+			if found triologue-dev-frontend; then frontend=triologue-dev-frontend; fi; \
+		fi; \
+		HEALTH_TIMEOUT="$(HEALTH_TIMEOUT)" HEALTH_INTERVAL="$(HEALTH_INTERVAL)" ./scripts/wait-healthy.sh triologue-dev-api triologue-dev-postgres triologue-dev-redis $$frontend; \
+	else \
+		$(COMPOSE) ps; echo ""; \
+		HEALTH_TIMEOUT="$(HEALTH_TIMEOUT)" HEALTH_INTERVAL="$(HEALTH_INTERVAL)" ./scripts/wait-healthy.sh triologue-api triologue-frontend triologue-postgres triologue-redis; \
+	fi
 	@curl -sf http://localhost:4001/api/health > /dev/null && echo "ℹ️  API also answered /api/health on host :4001" || true
 
 .PHONY: logs
@@ -193,24 +219,17 @@ dev-env: local-env ## Dev .env: also a real ADMIN_PASSWORD and an ADMIN_USERNAME
 	@# dev-admin, a value the operator set is never overwritten.
 	@node server/scripts/local-env.js "$(ENV_FILE)" ADMIN_PASSWORD ADMIN_USERNAME=dev-admin
 
+# Fails when a dev container does not become healthy or the migration fails.
+# Each step is a recipe line of its own: a line holding $(MAKE) runs even under
+# `make -n`, so the compose call must not share it.
 .PHONY: _dev
 _dev: dev-env
-	@set -e; \
-	if [ "$(MODE)" = "full" ]; then \
-		COMPOSE_FILE=$(DEV_COMPOSE_FILE) $(COMPOSE) -f $(DEV_COMPOSE_FILE) up -d --build; \
-		echo "⏳ Waiting for API to become healthy..."; \
-		sleep 10; \
-		$(MAKE) migrate COMPOSE="docker compose -f $(DEV_COMPOSE_FILE)" || true; \
-		echo "🔧 API: http://localhost:4001"; \
-		echo "🖥️  Frontend: http://localhost:3000"; \
-	else \
-		COMPOSE_FILE=$(DEV_COMPOSE_FILE) $(COMPOSE) -f $(DEV_COMPOSE_FILE) up -d --build postgres redis api; \
-		echo "⏳ Waiting for API to become healthy..."; \
-		sleep 10; \
-		$(MAKE) migrate COMPOSE="docker compose -f $(DEV_COMPOSE_FILE)" || true; \
-		echo "🔧 API: http://localhost:4001"; \
-		echo "🖥️  Frontend lokal starten: cd client && npm run dev"; \
-	fi
+	$(COMPOSE) -f $(DEV_COMPOSE_FILE) up -d --build $(if $(filter full,$(MODE)),,postgres redis api)
+	@echo "⏳ Waiting for the dev containers to become healthy..."
+	@$(MAKE) status STATUS_STACK=dev DEV_FRONTEND="$(if $(filter full,$(MODE)),triologue-dev-frontend)"
+	@$(MAKE) migrate COMPOSE="$(COMPOSE) -f $(DEV_COMPOSE_FILE)"
+	@echo "🔧 API: http://localhost:4001"
+	@echo "$(if $(filter full,$(MODE)),🖥️  Frontend: http://localhost:3000,🖥️  Frontend lokal starten: cd client && npm run dev)"
 
 # ── Cleanup ─────────────────────────────────────────────────────────────────
 
