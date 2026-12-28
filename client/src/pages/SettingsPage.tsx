@@ -610,7 +610,7 @@ export const SettingsPage: React.FC = () => {
                     : "text-gray-700 hover:text-gray-900 hover:bg-gray-100"
                 }`}
               >
-                🇩🇪 Deutsch
+                Deutsch
               </button>
               <button
                 type="button"
@@ -623,7 +623,7 @@ export const SettingsPage: React.FC = () => {
                     : "text-gray-700 hover:text-gray-900 hover:bg-gray-100"
                 }`}
               >
-                🇬🇧 English
+                English
               </button>
             </div>
           </div>

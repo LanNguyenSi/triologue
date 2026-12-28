@@ -21,6 +21,7 @@ import buttonSource from "../ui/primitives/Button.tsx?raw";
 import { MessageActions } from "./MessageActions";
 import { MessageItem } from "./MessageItem";
 import { ReactionSystem } from "./ReactionSystem";
+import { TaskCard } from "../projects/TaskCard";
 import { LanguageProvider } from "../../contexts/LanguageContext";
 import { ThemeProvider } from "../../contexts/ThemeContext";
 import type { Message } from "../../types/chat";
@@ -113,6 +114,30 @@ describe("ReactionSystem add-reaction trigger", () => {
     expect(trigger.className).toContain(HOVER);
     expect(trigger.className).toContain(TOUCH);
     expectMobileTarget(trigger);
+  });
+});
+
+describe("TaskCard attachment button mobile touch target", () => {
+  it.each([
+    ["without attachments", []],
+    ["with attachments", [{ id: "a1" }]],
+  ])("%s: 44 px below md only", (_name, attachments) => {
+    render(
+      withProviders(
+        <TaskCard
+          task={{ id: "t1", title: "Task", status: "todo", attachments } as never}
+          assignedMember={undefined}
+          reviewerMember={undefined}
+          canDrag={false}
+          canEditTask={false}
+          isDark={false}
+          onDragStart={() => undefined}
+          onEdit={() => undefined}
+          onAttachments={() => undefined}
+        />,
+      ),
+    );
+    expectMobileTarget(screen.getByRole("button"));
   });
 });
 

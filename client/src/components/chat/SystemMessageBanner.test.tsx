@@ -172,7 +172,7 @@ describe("the banner stays readable and inside the feed width", () => {
     localStorage.setItem("triologue_language", "en");
     const { container } = renderBanner(approvalContent);
     const risk = Array.from(container.querySelectorAll("span")).find(
-      (s) => s.textContent === "(high risk)",
+      (s) => s.textContent === "(High risk)",
     ) as HTMLElement;
     expect(risk.className).toContain(wanted);
     expect(risk.className).not.toContain(forbidden);
@@ -195,5 +195,19 @@ describe("the banner stays readable and inside the feed width", () => {
     const link = screen.getByRole("link", { name: /Approvals/ });
     expect(link.className).toContain("shrink-0");
     expect(link.className).toContain("text-xs");
+  });
+});
+
+describe("the approval banner says the risk as a phrase", () => {
+  it.each([
+    ["de", "critical", "Kritisches Risiko"],
+    ["en", "high", "High risk"],
+    ["en", "severe", "Unknown risk"],
+  ])("%s / %s", (lang, riskLevel, phrase) => {
+    localStorage.setItem("triologue_language", lang);
+    renderBanner(
+      JSON.stringify({ type: "approval_request", connectorId: "github", actionId: "merge", riskLevel }),
+    );
+    expect(screen.getByText(`(${phrase})`)).toBeTruthy();
   });
 });

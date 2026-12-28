@@ -70,7 +70,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
             type="button"
             size="sm"
             variant="secondary"
-            className="whitespace-nowrap"
+            className="whitespace-nowrap max-md:min-h-11 max-md:min-w-11"
             onClick={onAttachments}
           >
             {t("projects.task.attachment.manage")}
@@ -85,6 +85,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
             type="button"
             size="icon"
             variant="ghost"
+            className="max-md:min-h-11 max-md:min-w-11"
             onClick={onAttachments}
             aria-label={t("projects.task.attachment.manage")}
             title={t("projects.task.attachment.manage")}
