@@ -467,10 +467,11 @@ describe("POST /api/agents/message sweep of the in-memory entries", () => {
       ).status;
   }
 
-  // The sweep runs at 60 seconds, between the two sends.
+  // The sweep runs at 60 seconds, between the two sends, with the entry one
+  // millisecond younger than its window.
   it.each([
-    { entry: "rate-limit", max: 1, sentAt: 30_000, second: "other text" },
-    { entry: "dedup", max: 5, sentAt: 59_000, second: "same text" },
+    { entry: "rate-limit", max: 1, sentAt: 1, second: "other text" },
+    { entry: "dedup", max: 5, sentAt: 55_001, second: "same text" },
   ])("keeps a $entry entry that is still inside its window", async ({ max, sentAt, second }) => {
     const send = load(max);
     jest.advanceTimersByTime(sentAt);
@@ -480,16 +481,18 @@ describe("POST /api/agents/message sweep of the in-memory entries", () => {
     expect(await send(second)).toBe(429);
   });
 
-  // With the clock set back to the first send, an entry that was not removed
-  // would refuse the second one again.
+  // The same sweep, with the entry exactly as old as its window. With the clock
+  // set back to the first send, an entry that was not removed would refuse the
+  // second one.
   it.each([
-    { entry: "rate-limit", max: 1, second: "other text" },
-    { entry: "dedup", max: 5, second: "same text" },
-  ])("removes a $entry entry that is past its window", async ({ max, second }) => {
+    { entry: "rate-limit", max: 1, sentAt: 0, second: "other text" },
+    { entry: "dedup", max: 5, sentAt: 55_000, second: "same text" },
+  ])("removes a $entry entry that has reached its window", async ({ max, sentAt, second }) => {
     const send = load(max);
+    jest.advanceTimersByTime(sentAt);
     expect(await send("same text")).toBe(201);
-    jest.advanceTimersByTime(120_000);
-    jest.setSystemTime(START + 1);
+    jest.advanceTimersByTime(60_000 - sentAt);
+    jest.setSystemTime(START + sentAt + 1);
 
     expect(await send(second)).toBe(201);
   });
