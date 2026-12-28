@@ -412,6 +412,31 @@ describe("POST /api/agents/message into a thread", () => {
   });
 });
 
+describe("POST /api/agents/message time windows", () => {
+  const T0 = 1_800_000_000_000;
+  let nowSpy: jest.SpyInstance;
+  beforeEach(() => {
+    nowSpy = jest.spyOn(Date, "now").mockReturnValue(T0);
+  });
+  afterEach(() => nowSpy.mockRestore());
+
+  it.each([
+    ["rate limit, last ms of the window", 1, "another text", 59_999, 429],
+    ["rate limit, window over", 1, "another text", 60_000, 201],
+    ["duplicate check, last ms of the window", 5, "same text", 4_999, 429],
+    ["duplicate check, window over", 5, "same text", 5_000, 201],
+  ])("%s", async (_label, maxMessagesPerMinute, secondText, elapsedMs, status) => {
+    agentTokens[TOKEN].config = { maxMessagesPerMinute };
+    const { roomId } = freshRoom();
+    expect((await post({ roomId, content: "same text" })).status).toBe(201);
+
+    nowSpy.mockReturnValue(T0 + elapsedMs);
+    const second = await post({ roomId, content: secondText });
+
+    expect(second.status).toBe(status);
+  });
+});
+
 // Postgres refuses a NUL in text and Prisma cannot serialise a lone surrogate
 // (which a JSON body can carry), so a send naming either is answered 400 here
 // instead of reaching a query and failing with 500.

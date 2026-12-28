@@ -22,6 +22,7 @@ import { readFileSync } from "fs";
 import * as net from "net";
 import path from "path";
 import { app } from "../index";
+import request from "./helpers/loopbackRequest";
 
 describe("index module import side-effects", () => {
   it("exports a usable Express app", () => {
@@ -81,5 +82,43 @@ describe("index module import side-effects", () => {
     const register = block.indexOf("registerShutdownSignals(process, shutdownHandler);");
     expect(register).toBeGreaterThan(-1);
     expect(register).toBeLessThan(block.indexOf("startServer();"));
+  });
+});
+
+// API_DOCS_ENABLED and NODE_ENV are read at index.ts module scope, so each row
+// loads the module anew.
+describe("API description switch", () => {
+  it.each([
+    ["true", "production", 200],
+    ["true", "test", 200],
+    ["false", "production", 404],
+    ["false", "test", 404],
+    ["", "production", 404],
+    ["", "test", 200],
+    [undefined, "production", 404],
+    [undefined, "test", 200],
+  ])("API_DOCS_ENABLED=%j with NODE_ENV=%s answers %i", async (setting, nodeEnv, status) => {
+    const previous = { setting: process.env.API_DOCS_ENABLED, nodeEnv: process.env.NODE_ENV };
+    const restore = (name: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
+    let loaded: typeof app | undefined;
+    try {
+      restore("API_DOCS_ENABLED", setting);
+      process.env.NODE_ENV = nodeEnv;
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports -- deferred load so the variables are set before the module executes
+        loaded = require("../index").app;
+      });
+    } finally {
+      restore("API_DOCS_ENABLED", previous.setting);
+      restore("NODE_ENV", previous.nodeEnv);
+    }
+
+    for (const path of ["/api/openapi.yaml", "/api/docs"]) {
+      const res = await request(loaded!).get(path);
+      expect([path, res.status]).toEqual([path, status]);
+    }
   });
 });

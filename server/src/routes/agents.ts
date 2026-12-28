@@ -2275,14 +2275,14 @@ const CONTROL_STRINGS = ["NO_REPLY", "HEARTBEAT_OK"];
 const DEDUP_WINDOW_MS = 5_000;
 const DEDUP_SIMILARITY_THRESHOLD = 0.8;
 const AGENT_RATE_LIMIT_WINDOW_MS = 60_000;
-const recentAgentMessages = new Map<
-  string,
-  { content: string; timestamp: number }
->();
-const agentMessageCounts = new Map<
-  string,
-  { count: number; windowStart: number }
->();
+import { createExpiringMap } from "../lib/expiringMap";
+const recentAgentMessages = createExpiringMap<{ content: string; timestamp: number }>(
+  DEDUP_WINDOW_MS, (entry) => entry.timestamp,
+);
+// Both maps are swept: entries past their window do not pile up.
+const agentMessageCounts = createExpiringMap<{ count: number; windowStart: number }>(
+  AGENT_RATE_LIMIT_WINDOW_MS, (entry) => entry.windowStart,
+);
 
 function tokenize(text: string): Set<string> {
   return new Set(text.toLowerCase().split(/\s+/).filter(Boolean));

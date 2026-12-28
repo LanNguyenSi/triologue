@@ -85,6 +85,8 @@ services:
       REDIS_URL: redis://redis:6379
       # Users without a daily mention limit (comma-separated user ids); empty keeps everyone limited.
       MENTION_UNLIMITED_USER_IDS: ${MENTION_UNLIMITED_USER_IDS:-}
+      # /api/docs and /api/openapi.yaml; on for local development.
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-true}
     ports:
       - "127.0.0.1:4001:3001"
     networks:

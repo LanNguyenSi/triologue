@@ -165,12 +165,14 @@ docs-openapi: ## Download local OpenAPI spec to /tmp/triologue-openapi.yaml
 	@curl -sf http://localhost:4001/api/openapi.yaml > /tmp/triologue-openapi.yaml && \
 		echo "✅ OpenAPI fetched: /tmp/triologue-openapi.yaml" && \
 		echo "🔎 Source: http://localhost:4001/api/openapi.yaml" || \
-		(echo "❌ API not reachable or spec missing. Start API first (make dev/dev-full)."; exit 1)
+		(echo "❌ API not reachable, or the API docs are off (404). Start the API (make dev/dev-full); where the docs are off, set API_DOCS_ENABLED=true in .env and recreate the api."; exit 1)
 
 .PHONY: docs-ui
 docs-ui: ## Show local Swagger UI endpoint
 	@echo "📘 Swagger UI: http://localhost:4001/api/docs"
 	@echo "📄 OpenAPI:    http://localhost:4001/api/openapi.yaml"
+	@curl -sf -o /dev/null http://localhost:4001/api/docs || \
+		echo "ℹ️  The page did not answer. Start the API, and if it answers 404 set API_DOCS_ENABLED=true in .env and recreate the api."
 
 # ── Development ─────────────────────────────────────────────────────────────
 
