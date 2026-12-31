@@ -278,6 +278,9 @@ check_access_log() { # check_access_log <container> <tls 0|1> <Host> <repo-relat
   # HTTP/2 logs its refusal of a header over the buffers with status 000.
   log_row "$ngx" "header too large, HTTP/2" '"GET /row/header2 HTTP/2\.0" (000|4[0-9][0-9]) ' TKN-header2 \
     "${send[@]}" -H "X-Big: $huge" "$url/row/header2?ft=TKN-header2"
+  # Over HTTP/2 nginx logs no path for a bad Host ("GET - HTTP/2.0", and "-"
+  # with the default format), so the token was never in this line: the row
+  # shows no leak being closed, only that the refusal uses the format.
   log_row "$ngx" "bad Host, HTTP/2" '"GET [^" ]+ HTTP/2\.0" 400 ' TKN-badhost2 \
     curl -s -k -m 20 -H "Host: bad host/x" "$url/row/badhost2?ft=TKN-badhost2"
   log_row "$ngx" "redirect to https" '"GET /row/redirect HTTP/1\.1" 301 ' TKN-redirect \

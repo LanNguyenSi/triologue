@@ -333,6 +333,14 @@ need not be this file (the distribution's default site, for example). Remove tha
 site or set the same `access_log` in it. After `certbot --nginx`, check that
 every server block it added or changed still has the `access_log` line.
 
+A host set up from an earlier copy of this example has a
+`log_format files_without_query` and, in `location ^~ /api/files/`, the line
+`access_log /var/log/nginx/access.log files_without_query;`. Remove both when
+you add the maps, `without_query` and the `access_log` line of each server
+block. An `access_log` in a location replaces the one of the server block, so
+with the old line left in place the files location keeps logging the `Referer`
+as sent.
+
 nginx's error log writes the request line with its query and the Referer as
 sent, and its format cannot be changed. The files location therefore also
 sets `proxy_max_temp_file_size 0;` (a large response is never spooled to disk,

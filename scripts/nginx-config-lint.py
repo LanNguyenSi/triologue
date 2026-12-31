@@ -38,6 +38,8 @@ block sets an access_log of its own, every access_log anywhere names a
 log_format of the file that holds neither the query string nor the query of
 the Referer (the two maps of LOG_MAPS, written exactly so), no access_log is
 off or has a variable path, nothing else names the variables of those maps,
+in any spelling of their case, the log_format name is checked ignoring case and
+is not main or combined,
 and include is refused (the included file is not read).
 Every check below is expressed on that tree.
 
@@ -88,6 +90,8 @@ LOG_MAPS = (
     ("referer_without_query", "$http_referer",
      r"~*^(?<referer_path>.*?)(\?|%3f|$)", "$referer_path"),
 )
+# Format names that exist outside the checked file.
+RESERVED_FORMATS = {"main", "combined"}
 UPLOAD_SOURCE = "server/src/routes/upload.ts"
 SEP = " \t\r\n"
 API_BLOCK_ALLOWED = {
@@ -265,9 +269,14 @@ def proxy_directives(block):
 
 
 def check_log_maps(rel, root):
+    judged = []
     for name, source, regex, value in LOG_MAPS:
         var = "$" + name
-        maps = [d for d in root.walk() if d.name == "map" and d.args[1:] == [var]]
+        # nginx lower-cases variable names: a map for $Path_Without_Query sets
+        # this variable too.
+        maps = [d for d in root.walk()
+                if d.name == "map" and [a.lower() for a in d.args[1:]] == [var]]
+        judged.extend(maps)
         if len(maps) != 1 or maps[0].args[0] != source:
             bad("%s: %s must be set by exactly one map with the source %s (found %d map(s) for it)"
                 % (rel, var, source, len(maps)))
@@ -278,19 +287,40 @@ def check_log_maps(rel, root):
                 % (rel, var, maps[0].line, regex, value))
         else:
             ok("%s: the map for %s cuts %s at the query" % (rel, var, source))
-    for d in root.walk():
-        if d.name in ("map", "log_format"):
+    check_log_names(rel, root, judged)
+
+
+def check_log_names(rel, node, judged):
+    """Nothing but the maps judged by check_log_maps and a log_format may name
+    a variable of LOG_MAPS. nginx lower-cases variable names and lets a
+    configuration define or set one through a directive argument (set, geo,
+    split_clients, auth_request_set, the target of a map, ...) or through a
+    named capture in any regex (?<x>, ?P<x>, ?'x'), which can also be the key
+    of an entry in another map. So the name and every argument of every
+    directive and entry are searched, ignoring case, instead of listing the
+    directives that define variables."""
+    for d in node.children:
+        if d in judged or d.name == "log_format":
             continue
+        words = [d.name] + d.args
         for name, _, _, _ in LOG_MAPS:
-            if any(name in a for a in d.args):
+            if any(name in w.lower() for w in words):
                 bad("%s: line %d: '%s' names %s outside its map and the log_format, it can overwrite the query-free value"
-                    % (rel, d.line, " ".join([d.name] + d.args), name))
+                    % (rel, d.line, " ".join(words), name))
+        check_log_names(rel, d, judged)
 
 
 def check_log_format(rel, root, fmt):
-    defs = [d for d in root.walk() if d.name == "log_format" and d.args and d.args[0] == fmt]
+    # nginx looks a format up ignoring case and takes the first one, so every
+    # log_format of that name in any spelling is checked.
+    defs = [d for d in root.walk()
+            if d.name == "log_format" and d.args and d.args[0].lower() == fmt.lower()]
     if not defs:
         bad("%s: an access_log names the format \"%s\" which no log_format in %s defines" % (rel, fmt, rel))
+        return
+    if fmt.lower() in RESERVED_FORMATS:
+        bad("%s: an access_log names the format \"%s\": nginx.conf of the image (main) or nginx itself (combined) can hold that name already, and nginx takes the first one, ignoring case"
+            % (rel, fmt))
         return
     nested = [d for d in defs if d not in root.children]
     if nested:
@@ -299,11 +329,14 @@ def check_log_format(rel, root, fmt):
     else:
         ok("%s: log_format %s sits at file top level, outside every block (these files are included inside http {})" % (rel, fmt))
     for d in defs:
-        # nginx joins the format strings without a separator.
-        body = "".join(d.args[1:])
-        found = re.findall(r"\$(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))", body)
+        # nginx reads the variables of each format string on its own:
+        # '$request' '_method' is $request, with its query, and the text
+        # "_method", not $request_method.
+        strings = d.args[1:]
+        found = [m for s in strings
+                 for m in re.findall(r"\$(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))", s)]
         used = {a or b for a, b in found}
-        if body.count("$") != len(found):
+        if sum(s.count("$") for s in strings) != len(found):
             bad("%s: log_format %s has a $ that is neither $name nor ${name} (only those are checked against the allow-list); nginx may still expand it and it could carry the file token" % (rel, fmt))
             continue
         unexpected = sorted(used - ALLOWED_FORMAT_VARS)

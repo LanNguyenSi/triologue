@@ -51,15 +51,18 @@
 #     access_log of its own (nginx picks the server, and its log, also for a
 #     request it rejects before location matching), and every access_log
 #     anywhere in the file names a log_format defined at the top level of the
-#     same file (these files are included inside http {}); that format uses
+#     same file (these files are included inside http {}), looked up ignoring
+#     case as nginx does and not named main or combined; that format uses
 #     exactly the variables of nginx's default "main" format with the request
 #     spelled out as "$request_method $path_without_query $server_protocol"
 #     and the Referer as $referer_without_query. It is an allow-list because
 #     $request_uri, $arg_<name> and $http_referer carry the query and $uri
-#     changes with internal redirects; $name and ${name} are both read and any
-#     $ the reader cannot consume fails. The two maps behind those variables
+#     changes with internal redirects; $name and ${name} are both read, each
+#     format string on its own as nginx reads it, and any $ the reader cannot
+#     consume fails. The two maps behind those variables
 #     hold exactly their canonical entries (the first "?" or %3F cuts the
-#     value) and nothing else names the variables,
+#     value) and nothing else names the variables, ignoring case, in any
+#     directive argument or map entry (a second map, set, a named capture),
 #   - the files route has its own location ^~ /api/files/,
 #   - the files location sets absolute_redirect off, so a redirect built from
 #     the request line cannot spell the ?ft= file token out in an absolute URL,
@@ -170,15 +173,19 @@ fi
 # nested_predicate_taker_under_noregex_proxy and proxy_nested_in_predicate
 # ones keeps the ^~ of the base config. The access-log fixtures (a server or
 # location without the query-free log, a map that keeps the query, a raw
-# Referer, a second or overwritten map variable, the log switched off, an
-# include) must print exactly one FAIL line, with their own message.
+# Referer, a second or overwritten map variable also under another case or
+# through a named capture, a log_format that is shadowed, reserved, nested,
+# drops a field, holds a stray $ or splits a variable name over two strings,
+# the log switched off, an include) must print exactly one FAIL line, with
+# their own message. nginx itself refuses log_format_nested and
+# log_format_stray_dollar; they pin that the lint does not pass them.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
 # crash is not a refusal), and the fixture set must not be empty. The
 # fixtures of the error-log directives, the access-log ones and the six that
 # exercise the nested and predicate message branches must also
 # print a FAIL line with a substring of that branch's message, so the branch
 # that fired is pinned and not just the fact that some FAIL fired.
-EXPECTED_REJECT_FIXTURES=42
+EXPECTED_REJECT_FIXTURES=53
 seen=0
 
 # The distinguishing substring each of those fixtures' FAIL line must hold,
@@ -221,10 +228,22 @@ expected_fail_text() {
       printf 'the map for $referer_without_query' ;;
     raw_referer_in_format)
       printf 'uses variable(s) $http_referer' ;;
-    map_variable_overwritten)
+    map_variable_overwritten | set_case_variant | map_entry_named_capture | if_named_capture)
       printf 'outside its map' ;;
-    map_defined_twice)
+    map_defined_twice | map_case_variant_overwrite)
       printf 'found 2 map(s)' ;;
+    log_format_case_shadow | log_format_split_variable)
+      printf 'uses variable(s) $request,' ;;
+    log_format_reserved_name)
+      printf 'names the format "Main"' ;;
+    log_format_builtin_name)
+      printf 'names the format "COMBINED"' ;;
+    log_format_nested)
+      printf 'is not at http level' ;;
+    log_format_stray_dollar)
+      printf 'has a $ that is neither' ;;
+    log_format_dropped_variable)
+      printf 'drops variable(s) $http_x_forwarded_for' ;;
     server_access_log_off)
       printf 'switches the access log off' ;;
     server_include)
@@ -240,7 +259,10 @@ sole_reason() {
       location_access_log_bare | location_access_log_main | path_map_keeps_query | \
       path_map_from_decoded_uri | referer_map_keeps_query | raw_referer_in_format | \
       map_variable_overwritten | map_defined_twice | server_access_log_off | \
-      server_include) return 0 ;;
+      server_include | set_case_variant | map_entry_named_capture | if_named_capture | \
+      map_case_variant_overwrite | log_format_case_shadow | log_format_split_variable | \
+      log_format_reserved_name | log_format_builtin_name | log_format_nested | log_format_stray_dollar | \
+      log_format_dropped_variable) return 0 ;;
     *) return 1 ;;
   esac
 }
