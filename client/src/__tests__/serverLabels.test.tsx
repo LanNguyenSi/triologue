@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * New file: no existing test renders these pages with the real translations.
- * Inbox type, approval status, approval risk and project activity action are
- * values the server sends; each page shows a word for them in both languages,
+ * Inbox type, approval status, approval risk, project activity action and
+ * resource type are values the server sends; each page shows a word for them in both languages,
  * a general word for a value it does not know, and never the value itself.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
@@ -177,12 +177,22 @@ describe.each([
       ...actions,
       ["message.send", "Sonstige Aktion", "Other action"],
     ];
+    // resource type the server records, German, English
+    const resources: [string, string, string][] = [
+      ["task", "Task", "Task"],
+      ["approval", "Freigabe", "Approval"],
+      ["attachment", "Anhang", "Attachment"],
+      ["memory", "Memory", "Memory"],
+      ["module_run", "Modullauf", "Module run"],
+      ["connector", "Ressource", "Resource"],
+      ["constructor", "Ressource", "Resource"],
+    ];
     server.activity = entries.map(([action], i) => ({
       id: `e${i}`,
       timestamp: "2026-11-01T10:00:00.000Z",
       agentId: "u1",
       action,
-      resourceType: "thing",
+      resourceType: resources[i % resources.length][0],
       resourceId: `res-${i}`,
       success: true,
       details: null,
@@ -194,6 +204,12 @@ describe.each([
       (_, i) => screen.getByText(`(res-${i})`, { exact: false }).parentElement?.firstChild?.textContent,
     );
     expect(shown).toEqual(entries.map((row) => row[column]));
+    const shownTypes = entries.map(
+      (_, i) =>
+        screen.getByText(`(res-${i})`, { exact: false }).parentElement?.querySelector("span.font-medium")
+          ?.textContent,
+    );
+    expect(shownTypes).toEqual(entries.map((_, i) => resources[i % resources.length][column]));
 
     // jsdom has no scrollIntoView; the open listbox calls it.
     Element.prototype.scrollIntoView = vi.fn();

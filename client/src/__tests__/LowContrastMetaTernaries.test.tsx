@@ -266,6 +266,25 @@ describe("InboxPage item timestamp contrast", () => {
   });
 });
 
+describe("InboxPage title row", () => {
+  // jsdom has no layout; the classes give the title its own line below sm and
+  // keep the single row from sm up. The widths are checked in a browser.
+  it("title takes a full line below sm, one row from sm", async () => {
+    render(
+      <MemoryRouter>
+        <InboxPage />
+      </MemoryRouter>,
+    );
+    const title = await screen.findByText("Room invite");
+    expect(title.className.split(" ")).toEqual(
+      expect.arrayContaining(["basis-full", "sm:basis-auto", "truncate"]),
+    );
+    expect(title.parentElement?.className.split(" ")).toEqual(
+      expect.arrayContaining(["flex-wrap", "sm:flex-nowrap"]),
+    );
+  });
+});
+
 describe("ApprovalsPage meta text contrast", () => {
   async function renderApprovals() {
     render(
@@ -316,5 +335,22 @@ describe("SecretsPage label of a secret without a project", () => {
     const label = await screen.findByText("secrets.noProject", { selector: "span" });
     expect(label.className).toContain(expected);
     expect(label.className).not.toContain(other);
+  });
+});
+
+describe("SecretsPage card meta line contrast", () => {
+  it.each([
+    ["light", "text-gray-600", "text-gray-400"],
+    ["dark", "text-gray-400", "text-gray-600"],
+  ])("%s: uses %s", async (theme, expected, other) => {
+    themeState.theme = theme;
+    render(
+      <MemoryRouter>
+        <SecretsPage />
+      </MemoryRouter>,
+    );
+    const line = await screen.findByText(/secrets\.createdBy/, { selector: "p" });
+    expect(line.className).toContain(expected);
+    expect(line.className).not.toContain(other);
   });
 });

@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-31T10:04:51Z, Re-stamped the doc whose source server/package.json changed with the js-yaml patch update; its claims about the seed command are unaffected.
+
 - 2026-12-28T16:11:01Z, Re-verified after the file log settings, the dev targets of the Makefile and the environment examples changed. Re-stamped: bootstrap-seed-and-default-identities.md, secrets-and-encryption-keys.md.
 
 - 2026-12-28T15:15:38Z, Re-verified after the client's labels for inbox, approval and activity values were translated. Re-stamped: approvals-lifecycle.md, self-delete-data-retention.md.

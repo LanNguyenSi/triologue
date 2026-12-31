@@ -76,3 +76,14 @@ export const projectActivityActionLabelKey = labelKeys(
   PROJECT_ACTIVITY_ACTION_KEYS,
   "projectActivity.action.other",
 );
+
+export const projectActivityResourceLabelKey = labelKeys(
+  {
+    task: "projectActivity.resource.task",
+    approval: "projectActivity.resource.approval",
+    attachment: "projectActivity.resource.attachment",
+    memory: "projectActivity.resource.memory",
+    module_run: "projectActivity.resource.moduleRun",
+  },
+  "projectActivity.resource.other",
+);
