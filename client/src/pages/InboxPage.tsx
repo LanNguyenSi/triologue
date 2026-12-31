@@ -286,8 +286,8 @@ export const InboxPage: React.FC = () => {
                         void openItem(item);
                       }}
                     >
-                      <div className="flex items-center gap-2">
-                        <div className="truncate text-sm font-semibold">{item.title}</div>
+                      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                        <div className="basis-full truncate text-sm font-semibold sm:basis-auto">{item.title}</div>
                         <Badge variant={typeBadgeVariant[item.type] || 'info'}>{t(inboxTypeLabelKey(item.type))}</Badge>
                         <Badge variant={item.isRead ? 'neutral' : 'info'}>{item.isRead ? t('inbox.read') : t('inbox.unread')}</Badge>
                       </div>

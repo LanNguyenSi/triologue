@@ -15,6 +15,7 @@ import { apiClient } from "../lib/apiClient";
 import {
   PROJECT_ACTIVITY_ACTIONS,
   projectActivityActionLabelKey,
+  projectActivityResourceLabelKey,
 } from "../lib/serverLabels";
 import { LoadingSpinner } from "../components/ui";
 
@@ -210,7 +211,7 @@ export const ProjectActivityPage: React.FC = () => {
                     </div>
                     <div className={`text-xs ${isDark ? "text-gray-400" : "text-gray-600"}`}>
                       {t(projectActivityActionLabelKey(entry.action))}{" "}
-                      <span className="font-medium">{entry.resourceType}</span>
+                      <span className="font-medium">{t(projectActivityResourceLabelKey(entry.resourceType))}</span>
                       {entry.resourceId && (
                         <span> ({entry.resourceId})</span>
                       )}
