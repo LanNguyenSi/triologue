@@ -41,10 +41,6 @@ off or has a variable path, nothing else names the variables of those maps,
 and include is refused (the included file is not read).
 Every check below is expressed on that tree.
 
-Third mode: nginx-config-lint.py <file> <label> <ignored> --access-log runs the
-access-log checks alone, for a config that is not one of the four proxy
-configs as a whole (the host nginx example of docs/HTTPS-SETUP.md).
-
 Second mode: nginx-config-lint.py <file> <label> <ignored> --security-headers
 checks the SPA locations of the two frontend configs that serve it
 (nginx/traefik.conf and the TLS template client/nginx.conf). The third argument is a
@@ -62,6 +58,10 @@ server block. Residuals: a location that only uses try_files or a default root
 responses nginx generates itself (redirects, 502) are not checked, a second
 server block shares the same rules, and the real response headers are only
 proven by scripts/nginx-behaviour.docker-test.sh for its fixed paths.
+
+Third mode: nginx-config-lint.py <file> <label> <ignored> --access-log runs the
+access-log checks alone, for a config that is not one of the four proxy
+configs as a whole (the host nginx example of docs/HTTPS-SETUP.md).
 
 Prints one "PASS: ..." or "FAIL: ..." line per check; exit 1 if any FAIL.
 """
@@ -437,7 +437,7 @@ def check(rel, root, min_mb):
     # location or if applies only to the requests it matches, an include hides
     # what it adds, and rewrite, try_files, error_page or return move a
     # request to another location that has neither the body limit nor the
-    # query-free log (set is refused only because it is not listed). An
+    # files location's error_log (set is refused only because it is not listed). An
     # allow-list closes that class; a deny-list cannot.
     for blk in [api_block] + files:
         for d in blk.walk():
@@ -463,7 +463,7 @@ def check(rel, root, min_mb):
             bad("%s: line %d: '%s' is refused anywhere in these configs: it can move an /api/ request into a location with the 1 MB default body limit or without the error_log that keeps the token out of the error log"
                 % (rel, d.line, " ".join([d.name] + d.args)))
     # In the server that holds the /api/ blocks, server-level if and return
-    # answer before location matching, in the default log format.
+    # answer before location matching.
     for srv in [d for d in root.walk() if d.name == "server" and d.is_block]:
         if any(x is api_block for x in srv.walk()):
             for d in srv.children:

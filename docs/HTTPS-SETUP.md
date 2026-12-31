@@ -342,8 +342,8 @@ logged. The access log still shows the failed request, with its status. nginx
 also holds the connection to the api while a slow client downloads, so an api
 restart during that time cuts the download short. The query or the Referer can
 still reach the error log in these cases: a line of level `crit` and above; a
-line of level `warn` or `error` for any other request (an upstream that does
-not answer, a buffering warning, a body over the limit, a missing file), which
+line of level `warn` or `error` for a request outside `/api/files/` (an
+upstream that does not answer, a buffering warning, a body over the limit, a missing file), which
 carries the Referer as sent even when it holds a file URL; a path that is not
 spelled `/api/files/` (`/api/Files/`), which gets `location ^~ /api/`; and any
 level you lower `error_log` to.

@@ -557,8 +557,8 @@ api restart during that time cuts the download short (the access log still says
 A query can still reach the container log through the error log, whose line
 format cannot be set. A line of level `crit`, `alert` or `emerg` carries the
 whole request line (for example too few `worker_connections`). A `warn` or
-`error` line of any other request carries the request line and the `Referer` as
-sent, also when the `Referer` holds a file URL: an upstream that does not
+`error` line of a request outside `/api/files/` carries the request line and
+the `Referer` as sent, also when the `Referer` holds a file URL: an upstream that does not
 answer, a response buffered to a temporary file, a body over the limit, a
 missing file under `/assets/`. A path that is not spelled `/api/files/`
 (`/api/Files/`) gets `location ^~ /api/` and its error log. A host that runs its
