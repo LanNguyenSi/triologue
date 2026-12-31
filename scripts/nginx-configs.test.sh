@@ -177,8 +177,10 @@ fi
 # through a named capture, a log_format that is shadowed, reserved, nested,
 # drops a field, holds a stray $ or splits a variable name over two strings,
 # the log switched off, an include) must print exactly one FAIL line, with
-# their own message. nginx itself refuses log_format_nested and
-# log_format_stray_dollar; they pin that the lint does not pass them.
+# their own message. Four of those are not leaks on their own: nginx refuses
+# log_format_nested and log_format_stray_dollar, and neither
+# log_format_dropped_variable nor log_format_builtin_name puts a token in the
+# log. They pin that the lint does not pass them.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
 # crash is not a refusal), and the fixture set must not be empty. The
 # fixtures of the error-log directives, the access-log ones and the six that
