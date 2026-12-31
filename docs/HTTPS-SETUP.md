@@ -239,22 +239,31 @@ apt install -y nginx certbot python3-certbot-nginx
 
 cat > /etc/nginx/sites-available/triologue << 'EOF'
 # http level: Debian's nginx includes sites-enabled files inside the
-# http {} block of nginx.conf, so this log_format is valid at the top
+# http {} block of nginx.conf, so map and log_format are valid at the top
 # of this file, before the first server block. If your nginx.conf
-# includes this file anywhere else, move the log_format directive
-# inside the http {} block of nginx.conf itself. It mirrors
-# nginx/traefik.conf: client/src/lib/fileUrl.ts appends a short-lived
-# file token (?ft=...) to /api/files/ URLs; it is bound to one file and
-# one user and expires after minutes, never the session JWT. The default
-# format logs "$request" with the query string, so the files location
-# logs with this query-free format instead (defence in depth).
-log_format files_without_query '$remote_addr - $remote_user [$time_local] '
-                               '"$request_method $uri $server_protocol" $status $body_bytes_sent '
-                               '"$http_referer" "$http_user_agent" "$http_x_forwarded_for"';
+# includes this file anywhere else, move these three directives inside the
+# http {} block of nginx.conf itself. They mirror nginx/traefik.conf:
+# client/src/lib/fileUrl.ts appends a short-lived file token (?ft=...) to
+# /api/files/ URLs; it is bound to one file and one user and expires after
+# minutes, never the session JWT. The default format logs "$request" and the
+# Referer as sent, so every server block below logs with this format: the
+# maps cut the request URI and the Referer at the first "?" or "%3F".
+map $request_uri $path_without_query {
+    "" "-";
+    "~*^(?<request_path>.*?)(\?|%3f|$)" $request_path;
+}
+map $http_referer $referer_without_query {
+    "" "-";
+    "~*^(?<referer_path>.*?)(\?|%3f|$)" $referer_path;
+}
+log_format without_query '$remote_addr - $remote_user [$time_local] '
+                         '"$request_method $path_without_query $server_protocol" $status $body_bytes_sent '
+                         '"$referer_without_query" "$http_user_agent" "$http_x_forwarded_for"';
 
 server {
   listen 80;
   server_name your.domain;
+  access_log /var/log/nginx/access.log without_query;
   location /.well-known/acme-challenge/ { root /var/www/certbot; }
   location / { return 301 https://$host$request_uri; }
 }
@@ -262,6 +271,7 @@ server {
 server {
   listen 443 ssl http2;
   server_name your.domain;
+  access_log /var/log/nginx/access.log without_query;
 
   ssl_certificate /etc/letsencrypt/live/your.domain/fullchain.pem;
   ssl_certificate_key /etc/letsencrypt/live/your.domain/privkey.pem;
@@ -283,12 +293,10 @@ server {
     client_max_body_size 12m;
     proxy_pass http://localhost:4001;
   }
-  # File downloads, logged without the query so the ?ft=<file token>
-  # never reaches the access log (format at the top of this file); a request
-  # nginx redirects here gets a relative Location, so the redirect
+  # File downloads. They log with the server's query-free access log; a
+  # request nginx redirects here gets a relative Location, so the redirect
   # cannot spell the token into an absolute http:// URL.
   location ^~ /api/files/ {
-    access_log /var/log/nginx/access.log files_without_query;
     absolute_redirect off;
     # The error log writes the whole request line: do not spool responses to
     # disk (that logs a warning) and log errors here only from crit.
@@ -311,21 +319,42 @@ certbot --nginx -d your.domain --non-interactive --agree-tos -m you@example.com
 certbot renew --dry-run
 ```
 
-The `log_format` directive must sit at http level, which here means at
-the top of this file before the first `server` block, because Debian's
-nginx includes files from `sites-enabled/` inside the `http {}` block of
-`nginx.conf` (the `nginx -t` run above rejects it if that is wrong for
-your layout).
+The `map` and `log_format` directives must sit at http level, which here
+means at the top of this file before the first `server` block, because
+Debian's nginx includes files from `sites-enabled/` inside the `http {}` block
+of `nginx.conf` (the `nginx -t` run above rejects the file if that is wrong
+for your layout).
 
-nginx's error log writes the request line with its query, so the files
-location also sets `proxy_max_temp_file_size 0;` (a large response is
-never spooled to disk, which logs a warning) and `error_log ... crit;`.
-What is lost: the reason of an upstream error on a file request (api down,
-timeout, closed connection) is not logged. The access log still shows the
-failed request without the query, with its status. nginx also holds the
-connection to the api while a slow client downloads, so an api restart during
-that time cuts the download short. Messages of level `crit` and above still
-carry the request line.
+Every server block of the example logs with `without_query`: an access line
+holds no query string, neither of the request nor of the Referer. Another
+site on the same host keeps its own log format, and a request whose `Host`
+matches no `server_name` is logged by the default server of the port, which
+need not be this file (the distribution's default site, for example). Remove that
+site or set the same `access_log` in it. After `certbot --nginx`, check that
+every server block it added or changed still has the `access_log` line.
+
+A host set up from an earlier copy of this example has a
+`log_format files_without_query` and, in `location ^~ /api/files/`, the line
+`access_log /var/log/nginx/access.log files_without_query;`. Remove both when
+you add the maps, `without_query` and the `access_log` line of each server
+block. An `access_log` in a location replaces the one of the server block, so
+with the old line left in place the files location keeps logging the `Referer`
+as sent.
+
+nginx's error log writes the request line with its query and the Referer as
+sent, and its format cannot be changed. The files location therefore also
+sets `proxy_max_temp_file_size 0;` (a large response is never spooled to disk,
+which logs a warning) and `error_log ... crit;`. What is lost: the reason of an
+upstream error on a file request (api down, timeout, closed connection) is not
+logged. The access log still shows the failed request, with its status. nginx
+also holds the connection to the api while a slow client downloads, so an api
+restart during that time cuts the download short. The query or the Referer can
+still reach the error log in these cases: a line of level `crit` and above; a
+line of level `warn` or `error` for a request outside `/api/files/` (an
+upstream that does not answer, a buffering warning, a body over the limit, a missing file), which
+carries the Referer as sent even when it holds a file URL; a path that is not
+spelled `/api/files/` (`/api/Files/`), which gets `location ^~ /api/`; and any
+level you lower `error_log` to.
 
 Proxy hops: 1. This server block sends `/api/` and `/socket.io/` straight to
 `localhost:4001`, so set `TRUST_PROXY_HOPS=1` in `.env`; it appends to

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Behavioural test of the four nginx proxy configs against a real nginx.
+# Behavioural test of the shipped nginx configs against a real nginx: the four
+# proxy configs, and the host nginx example of docs/HTTPS-SETUP.md (extracted
+# from its heredoc) for the access-log invariant 5 alone.
 # scripts/nginx-configs.test.sh checks the configs structurally (fast, no
 # daemon); this script runs each one in the final stage of client/Dockerfile
 # (the client bundle replaced by a stub) and proves these invariants at runtime:
@@ -9,13 +11,13 @@
 #      secret or the query into the access log, while the upstream still
 #      receives the query (the probe uses ?token=SECRET, a generic
 #      secret-in-query string: the app itself sends a short-lived
-#      ?ft=<file token>, and the log drops the query whatever it holds);
-#      a request outside /api/files/ still logs its query, so the log check is
-#      not vacuous. The log is the container's stdout and stderr, so the error
+#      ?ft=<file token>, and the log drops the query whatever it holds).
+#      The log is the container's stdout and stderr, so the error
 #      log counts too: a response larger than the proxy buffers, read slowly,
 #      and an upstream that closes without answering put no query of a
-#      /api/files/ request there (the same two requests under /api/ do, which
-#      shows the check is not vacuous), the failed request stays in the access
+#      /api/files/ request there (the same two requests under /api/ do, the
+#      second with its Referer, which shows the check is not vacuous and what an
+#      error line still carries), the failed request stays in the access
 #      log with its status, the large response arrives complete without a
 #      temporary file, and a slowly sent response reaches the client before
 #      the upstream has finished.
@@ -36,6 +38,14 @@
 # and workers, runs as uid 101 with no capability (effective or in the bounding
 # set) and no way to gain one, the files the image copies from the build stage
 # are served, a reload replaces the workers, and a stop ends with exit code 0.
+# All five configs, a fifth invariant: no access line carries a query string,
+# whichever server block answers. One row per kind of request: a header too
+# large (HTTP/1.1, and HTTP/2 over TLS), a bad Host, a URI too long, TRACE, a
+# client that leaves in the middle of the header, the redirects of the TLS
+# configs, a Referer with a file URL, a deep link of the client (logged with
+# its own path), a path with an encoded "?" and a request outside /api/files/.
+# Each row first waits for its own access line and only then asserts that the
+# token is nowhere in the container log (stdout and stderr).
 # Per config: a private docker network, a stub upstream (nginx answering 200
 # and echoing the request line it received) under the config's upstream
 # hostname, and the nginx under test, started with the flags the compose
@@ -58,8 +68,8 @@
 #                                      every selected config; the run must FAIL
 #                                      (exit 1). Mutations:
 #                                        no-body-limit       delete client_max_body_size
-#                                        default-log-format  files access_log
-#                                                            without files_without_query
+#                                        default-log-format  every access_log
+#                                                            without without_query
 # Skipped with exit 0 (SKIP: line) when no docker daemon answers.
 set -euo pipefail
 
@@ -71,6 +81,7 @@ CONFIGS=(
   "nginx/traefik.conf:api-host=triologue-api:tls=0"
   "nginx/dev.conf:api-host=api:tls=0"
   "client/nginx.conf:api-host=triologue-api:tls=1"
+  "docs/HTTPS-SETUP.md:api-host=localhost:tls=1"
 )
 
 if ! command -v docker > /dev/null 2>&1 || ! docker info > /dev/null 2>&1; then
@@ -160,6 +171,20 @@ server {
 }
 STUB
 
+# The stub of the docs example: its two upstream ports on localhost.
+cat > "$WORK/host-stub.conf" << 'STUB'
+server {
+    listen 4000;
+    listen 4001;
+    listen [::]:4000;
+    listen [::]:4001;
+    location / {
+        default_type text/plain;
+        return 200 "STUB method=$request_method uri=$request_uri\n";
+    }
+}
+STUB
+
 head -c 16777216 /dev/urandom > "$WORK/big.bin"
 chmod 644 "$WORK/big.bin"
 
@@ -170,12 +195,101 @@ mutate_config() { # mutate_config <src> <dst>
       sed -E '/^[[:space:]]*client_max_body_size[[:space:]]/d' "$src" > "$dst"
       ;;
     default-log-format)
-      sed -E 's/^([[:space:]]*access_log[[:space:]]+[^ ;]+)[[:space:]]+files_without_query;/\1;/' "$src" > "$dst"
+      sed -E 's/^([[:space:]]*access_log[[:space:]]+[^ ;]+)[[:space:]]+without_query;/\1;/' "$src" > "$dst"
       ;;
   esac
   if cmp -s "$src" "$dst"; then
     echo "FAIL: mutation $MUTATE changed nothing in $src" >&2
     exit 2
+  fi
+}
+
+# One row of invariant 5. The access log is the container's stdout (the error
+# log is stderr). The line has to exist before the absence of the token means
+# anything.
+log_row() { # log_row <container> <label> <access line regex> <token> <command...>
+  local ngx="$1" label="$2" want="$3" token="$4" before new all i
+  shift 4
+  before="$(docker logs "$ngx" 2> /dev/null | wc -l | tr -d ' ')"
+  docker exec "$ngx" "$@" > /dev/null 2>&1 || true
+  for ((i = 0; i < 40; i++)); do
+    new="$(docker logs "$ngx" 2> /dev/null | tail -n "+$((before + 1))")"
+    # One request, one access line: stop waiting at the first one, matching or not.
+    if grep -q '\] "' <<< "$new"; then break; fi
+    sleep 0.25
+  done
+  all="$(docker logs "$ngx" 2>&1 || true)"
+  if ! grep -Eq -- "$want" <<< "$new"; then
+    fail "$label: no access line matching $want (new lines: $(cut -c 1-200 <<< "$new" | tr '\n' '|'))"
+  elif grep -qF -- "$token" <<< "$all"; then
+    fail "$label: $token is in the container log: $(grep -F -- "$token" <<< "$all" | cut -c 1-200 | tr '\n' '|')"
+  elif grep -qiE -- '\?|%3f' <<< "$new"; then
+    fail "$label: an access line holds a query: $(cut -c 1-200 <<< "$new" | tr '\n' '|')"
+  else
+    pass "$label: has its access line, the token is not in the log"
+  fi
+}
+
+# 5. No access line carries a query string, whichever server block answers.
+check_access_log() { # check_access_log <container> <tls 0|1> <Host> <repo-relative config>
+  local ngx="$1" tls="$2" host="$3" rel="$4"
+  local scheme=http gopher=gopher port=80
+  if [ "$tls" = 1 ]; then
+    scheme=https
+    gopher=gophers
+    port=443
+  fi
+  local url="$scheme://127.0.0.1" send=(curl -s -k -m 20 -H "Host: $host")
+  local ref="https://opentriologue.ai/api/files/abc"
+  local ref_line='HTTP/[0-9.]+" 200 [0-9]+ "https://opentriologue\.ai/api/files/abc" '
+  local big huge
+  big="$(head -c 9000 /dev/zero | tr '\0' a)"
+  huge="$big$big$big$big"
+
+  log_row "$ngx" "header too large, HTTP/1.1" '"GET /row/header HTTP/1\.1" 400 ' TKN-header \
+    "${send[@]}" --http1.1 -H "X-Big: $big" "$url/row/header?ft=TKN-header"
+  log_row "$ngx" "bad Host" '"GET /row/badhost HTTP/1\.1" 400 ' TKN-badhost \
+    curl -s -k -m 20 --http1.1 -H "Host: bad host/x" "$url/row/badhost?ft=TKN-badhost"
+  # nginx gives up on the request line itself: the line has no method or path.
+  log_row "$ngx" "URI too long" '" 414 ' TKN-long \
+    "${send[@]}" --http1.1 "$url/row/long?ft=TKN-long&p=$big"
+  log_row "$ngx" "TRACE" '"TRACE /row/trace HTTP/[0-9.]+" 405 ' TKN-trace \
+    "${send[@]}" -X TRACE "$url/row/trace?ft=TKN-trace"
+  # curl's gopher sends the decoded selector and one CRLF, then waits: the
+  # request line and no end of the header, until -m closes the connection.
+  log_row "$ngx" "client leaves in the header" '"GET /row/gone HTTP/1\.1" 400 0 ' TKN-gone \
+    curl -s -k -m 1 "$gopher://127.0.0.1:$port/_GET%20/row/gone%3Fft=TKN-gone%20HTTP/1.1"
+  log_row "$ngx" "Referer with a file URL" "\"GET /row/referer $ref_line" TKN-referer \
+    "${send[@]}" -H "Referer: $ref?ft=TKN-referer" "$url/row/referer"
+  log_row "$ngx" "Referer with an encoded ?" "\"GET /row/referer-encoded $ref_line" TKN-refenc \
+    "${send[@]}" -H "Referer: $ref%3Fft=TKN-refenc" "$url/row/referer-encoded"
+  # try_files redirects this one to /index.html (in the proxy configs); the log
+  # keeps the requested path, and "-" for the Referer it does not have.
+  log_row "$ngx" "deep link of the client" '"GET /row/deep/link HTTP/[0-9.]+" 200 [0-9]+ "-" ' TKN-deep \
+    "${send[@]}" "$url/row/deep/link?ft=TKN-deep"
+  log_row "$ngx" "path with %3F" '"GET /api/files/enc HTTP/[0-9.]+" 200 ' TKN-enc \
+    "${send[@]}" "$url/api/files/enc%3Fft=TKN-enc"
+  log_row "$ngx" "path with %3f" '"GET /api/files/low HTTP/[0-9.]+" 200 ' TKN-low \
+    "${send[@]}" "$url/api/files/low%3fft=TKN-low"
+  log_row "$ngx" "request outside /api/files/" '"GET /api/other HTTP/[0-9.]+" 200 ' VISIBLE456 \
+    "${send[@]}" "$url/api/other?plain=VISIBLE456"
+
+  [ "$tls" = 1 ] || return 0
+  # HTTP/2 logs its refusal of a header over the buffers with status 000.
+  log_row "$ngx" "header too large, HTTP/2" '"GET /row/header2 HTTP/2\.0" (000|4[0-9][0-9]) ' TKN-header2 \
+    "${send[@]}" -H "X-Big: $huge" "$url/row/header2?ft=TKN-header2"
+  # Over HTTP/2 nginx logs no path for a bad Host ("GET - HTTP/2.0", and "-"
+  # with the default format), so the token was never in this line: the row
+  # shows no leak being closed, only that the refusal uses the format.
+  log_row "$ngx" "bad Host, HTTP/2" '"GET [^" ]+ HTTP/2\.0" 400 ' TKN-badhost2 \
+    curl -s -k -m 20 -H "Host: bad host/x" "$url/row/badhost2?ft=TKN-badhost2"
+  log_row "$ngx" "redirect to https" '"GET /row/redirect HTTP/1\.1" 301 ' TKN-redirect \
+    "${send[@]}" "http://127.0.0.1/row/redirect?ft=TKN-redirect"
+  log_row "$ngx" "client leaves in the header, port 80" '"GET /row/gone80 HTTP/1\.1" 400 0 ' TKN-gone80 \
+    curl -s -m 1 "gopher://127.0.0.1:80/_GET%20/row/gone80%3Fft=TKN-gone80%20HTTP/1.1"
+  if [ "$rel" = "client/nginx.conf" ]; then
+    log_row "$ngx" "redirect from www" '"GET /row/www HTTP/2\.0" 301 ' TKN-www \
+      curl -s -k -m 20 -H "Host: www.opentriologue.ai" "$url/row/www?ft=TKN-www"
   fi
 }
 
@@ -189,6 +303,19 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   dir="$WORK/$(basename "$rel")"
   mkdir -p "$dir"
   conf="$REPO_ROOT/$rel"
+  # The docs example is a config of a host nginx: its upstreams are localhost
+  # ports, so the stub shares the network namespace, and only the access log
+  # is checked.
+  local logs_only=0 domain=opentriologue.ai stub_conf="$WORK/stub.conf" stub_net="$net" ready_want='[1-9][0-9][0-9]'
+  if [ "$rel" = "docs/HTTPS-SETUP.md" ]; then
+    logs_only=1
+    domain=your.domain
+    stub_conf="$WORK/host-stub.conf"
+    stub_net="container:$ngx"
+    ready_want=200
+    conf="$dir/host-nginx.conf"
+    awk '/sites-available\/triologue << .EOF.$/ { f = 1; next } /^EOF$/ { f = 0 } f' "$REPO_ROOT/$rel" > "$conf"
+  fi
   if [ -n "$MUTATE" ]; then
     mutate_config "$conf" "$dir/default.conf"
     conf="$dir/default.conf"
@@ -200,20 +327,22 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   CREATED_NETWORKS+=("$net")
   docker network create "$net" > /dev/null
 
-  CREATED_CONTAINERS+=("$stub")
-  docker create --name "$stub" --network "$net" --network-alias "$api_host" "$IMAGE" > /dev/null
-  docker cp "$WORK/stub.conf" "$stub:/etc/nginx/conf.d/default.conf"
-  docker cp "$WORK/big.bin" "$stub:/usr/share/nginx/html/big.bin"
-  docker start "$stub" > /dev/null
+  if [ "$logs_only" = 0 ]; then
+    CREATED_CONTAINERS+=("$stub")
+    docker create --name "$stub" --network "$stub_net" --network-alias "$api_host" "$IMAGE" > /dev/null
+    docker cp "$stub_conf" "$stub:/etc/nginx/conf.d/default.conf"
+    docker cp "$WORK/big.bin" "$stub:/usr/share/nginx/html/big.bin"
+    docker start "$stub" > /dev/null
+  fi
 
   CREATED_CONTAINERS+=("$ngx")
   docker create --name "$ngx" --network "$net" --cap-drop ALL \
     --security-opt no-new-privileges:true "$BUILT_IMAGE" > /dev/null
   docker cp "$conf" "$ngx:/etc/nginx/conf.d/default.conf"
   if [ "$tls" = 1 ]; then
-    local cert="$dir/stage/etc/letsencrypt/live/opentriologue.ai"
+    local cert="$dir/stage/etc/letsencrypt/live/$domain"
     mkdir -p "$cert"
-    if ! openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=opentriologue.ai" \
+    if ! openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$domain" \
       -keyout "$cert/privkey.pem" -out "$cert/fullchain.pem" > /dev/null 2>&1; then
       echo "FAIL: openssl could not create the test certificate" >&2
       exit 2
@@ -224,14 +353,21 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     tar -C "$dir/stage" -cf - etc | docker cp - "$ngx:/"
   fi
   docker start "$ngx" > /dev/null
+  if [ "$logs_only" = 1 ]; then
+    CREATED_CONTAINERS+=("$stub")
+    docker create --name "$stub" --network "$stub_net" "$IMAGE" > /dev/null
+    docker cp "$stub_conf" "$stub:/etc/nginx/conf.d/default.conf"
+    docker start "$stub" > /dev/null
+  fi
 
-  # Readiness: bounded loop (30 x 0.5 s), any HTTP status counts.
+  # Readiness: bounded loop (60 x 0.5 s), any HTTP status counts (for the docs
+  # example: 200, so its stub is up too).
   local i code ready=0 curl_base=(curl -s -k -m 20)
-  [ "$tls" = 1 ] && curl_base+=(-H "Host: opentriologue.ai")
+  [ "$tls" = 1 ] && curl_base+=(-H "Host: $domain")
   for ((i = 0; i < 60; i++)); do
     if [ "$(docker inspect -f '{{.State.Running}}' "$ngx" 2> /dev/null)" != "true" ]; then break; fi
     code="$(docker exec "$ngx" "${curl_base[@]}" -o /dev/null -w '%{http_code}' "$scheme://127.0.0.1/api/ready" 2> /dev/null || true)"
-    if [ -n "$code" ] && [ "$code" != "000" ]; then
+    if [[ "$code" =~ ^$ready_want$ ]]; then
       ready=1
       break
     fi
@@ -240,6 +376,11 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   if [ "$ready" != 1 ]; then
     fail "nginx did not become ready"
     docker logs "$ngx" 2>&1 | tail -n 10 | sed 's/^/    /'
+    cleanup
+    return
+  fi
+  if [ "$logs_only" = 1 ]; then
+    check_access_log "$ngx" "$tls" "$domain" "$rel"
     cleanup
     return
   fi
@@ -286,9 +427,6 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
     *"method=GET uri=/api/files/x.html?token=SECRET123"*) pass "GET files/x.html: upstream got the query" ;;
     *) fail "GET files/x.html: upstream did not get the query (got: $body)" ;;
   esac
-  # A request outside /api/files/ keeps the default format, query included.
-  status "$scheme://127.0.0.1/api/other?plain=VISIBLE456" > /dev/null
-
   # A response larger than the proxy buffers, read slowly, under /api/files/:
   # it arrives complete, and nginx never spools it to a temporary file (the
   # temp directory is empty until the first response is spooled).
@@ -321,9 +459,11 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   if [ "$code" = 502 ]; then pass "GET /api/files/dead -> 502"; else fail "GET /api/files/dead -> $code (want 502)"; fi
 
   # The same two requests outside /api/files/: they must reach the error log
-  # with their query, or the check of the log below proves nothing.
+  # with their query (the second also with its Referer), or the check of the
+  # log below proves nothing.
   slow_read "$scheme://127.0.0.1/api/big?plain=CTRLBIG789" /tmp/got-ctrl > /dev/null
-  status "$scheme://127.0.0.1/api/dead?plain=CTRLDEAD789" > /dev/null
+  status -H "Referer: https://opentriologue.ai/api/files/a?ft=CTRLREF789" \
+    "$scheme://127.0.0.1/api/dead?plain=CTRLDEAD789" > /dev/null
 
   local log files_lines
   sleep 0.5
@@ -346,18 +486,13 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
   else
     fail "access log has no 502 line for /api/files/dead"
   fi
-  if printf '%s\n' "$log" | grep -q 'plain=VISIBLE456'; then
-    pass "non-files request still logs its query (log check not vacuous)"
-  else
-    fail "non-files request did not log its query; the log check would be vacuous"
-  fi
   if grep -q '\[warn\].*buffered to a temporary file.*plain=CTRLBIG789' <<< "$log"; then
     pass "the large response under /api/ logs the buffering warning with its query"
   else
     fail "no buffering warning for /api/big; the large-response check would be vacuous"
   fi
-  if grep -q '\[error\].*plain=CTRLDEAD789' <<< "$log"; then
-    pass "the dead upstream under /api/ logs an error with its query"
+  if grep -q '\[error\].*plain=CTRLDEAD789.*referrer: "[^"]*ft=CTRLREF789"' <<< "$log"; then
+    pass "the dead upstream under /api/ logs an error with its query and its Referer as sent"
   else
     fail "no error line for /api/dead; the dead-upstream check would be vacuous"
   fi
@@ -444,6 +579,8 @@ run_config() { # run_config <repo-relative config> <upstream host> <tls 0|1>
       esac
     done
   fi
+
+  check_access_log "$ngx" "$tls" "$([ "$tls" = 1 ] && echo "$domain" || echo localhost)" "$rel"
 
   check_runtime "$ngx" "$scheme"
 

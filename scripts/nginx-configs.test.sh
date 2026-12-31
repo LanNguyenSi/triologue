@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Structural checks for every nginx config that proxies /api/
 # (client/nginx.conf, client/nginx.default.conf, nginx/traefik.conf,
-# nginx/dev.conf). The checks run in scripts/nginx-config-lint.py, which
+# nginx/dev.conf), and the access-log checks alone for the fifth shipped
+# config, the host nginx example of docs/HTTPS-SETUP.md (extracted from its
+# heredoc). The checks run in scripts/nginx-config-lint.py, which
 # tokenises each file close to how nginx reads it (comments stripped outside
 # quotes, quoted strings kept whole, directives split at ; and blocks at
 # { and }), so a spelling nginx treats as the same directive cannot dodge a
@@ -9,9 +11,9 @@
 # log_format string spread over lines, ${var} braces, a respaced location
 # header, a commented-out directive. Inside the two /api/ blocks only an
 # allow-list of directives is accepted (proxying, timeouts, the body limit,
-# access_log, absolute_redirect, the nested files location); rewrite and
-# error_page are refused anywhere in the file, if/return/set/break are
-# refused at server level in the server that holds the /api/ blocks, an
+# access_log, absolute_redirect, the nested files location); rewrite,
+# error_page and include are refused anywhere in the file, if/return/set/break
+# are refused at server level in the server that holds the /api/ blocks, an
 # access_log path with a variable is refused, and a "${" word that is not
 # ${name} is refused as unparsable. Not modelled (accepted residual): a
 # second server block in the same file that takes /api/ traffic. What it asserts, per config:
@@ -45,30 +47,38 @@
 #     block of the location counts as proxying, an exact-match location (=)
 #     and a named location (@name) are exempt, and a proxying predicate
 #     location is never reported as a plain prefix,
-#   - the files route has its own location ^~ /api/files/ with exactly one
-#     access_log directive (nginx writes to every access_log that applies),
-#     naming a log_format defined at the top level of the same file (these
-#     files are included inside http {}); that format uses exactly the
-#     variables of nginx's default "main" format minus the query-carrying
-#     part of $request ("$request" becomes "$request_method $uri
-#     $server_protocol", $http_x_forwarded_for kept). It is an allow-list
-#     because $request_uri and $arg_<name> also carry the query; $name and
-#     ${name} are both read and any $ the reader cannot consume fails,
+#   - no access log line carries a query string: every server block sets an
+#     access_log of its own (nginx picks the server, and its log, also for a
+#     request it rejects before location matching), and every access_log
+#     anywhere in the file names a log_format defined at the top level of the
+#     same file (these files are included inside http {}), looked up ignoring
+#     case as nginx does and not named main or combined; that format uses
+#     exactly the variables of nginx's default "main" format with the request
+#     spelled out as "$request_method $path_without_query $server_protocol"
+#     and the Referer as $referer_without_query. It is an allow-list because
+#     $request_uri, $arg_<name> and $http_referer carry the query and $uri
+#     changes with internal redirects; $name and ${name} are both read, each
+#     format string on its own as nginx reads it, and any $ the reader cannot
+#     consume fails. The two maps behind those variables
+#     hold exactly their canonical entries (the first "?" or %3F cuts the
+#     value) and nothing else names the variables, ignoring case, in any
+#     directive argument or map entry (a second map, set, a named capture),
+#   - the files route has its own location ^~ /api/files/,
 #   - the files location sets absolute_redirect off, so a redirect built from
 #     the request line cannot spell the ?ft= file token out in an absolute URL,
 #   - the files location proxies to the same upstream as location ^~ /api/,
 #     with a path that matches its location and nothing that rewrites $args,
 #   - every proxy_set_header and proxy_*_timeout of location ^~ /api/ also
 #     appears in location ^~ /api/files/ (Upgrade and Connection excepted),
-#   - the access log is never switched off anywhere in the file,
+#   - the access log is never switched off anywhere in the file, and no
+#     access_log path holds a variable,
 #   - the files location may also carry error_log, from level crit, and
 #     proxy_max_temp_file_size 0; the /api/ block may not.
-# Accepted residual: a non-canonical spelling that does not hit the files
-# location, such as a token written into the path (%3Fft=, ;ft=) or
-# /api/Files/, is logged by the default format. So is the query of a request
-# nginx answers before it picks a location (TRACE, a missing Host header, a
-# request line or header it cannot accept), and a Referer that holds a file URL
-# is logged as sent, by either format.
+# Accepted residual: a token written into the path itself (;ft=) is part of the
+# path and is logged. Error lines, whose format cannot be set, still carry the
+# request line with its query and the Referer as sent: from level crit in the
+# files location, at warn and error for every other request, which includes a
+# path not spelled /api/files/ (/api/Files/).
 # Needs python3 for the structural checks. If nginx is on PATH the test also
 # runs nginx -t against a wrapper that includes each file inside http {}; the
 # wrapper lives in its own mktemp -d directory, removed by an EXIT trap. The
@@ -113,6 +123,33 @@ for rel in "${CONFIGS[@]}"; do
   fi
 done
 
+# ── The host nginx example of docs/HTTPS-SETUP.md ──────────────────────────
+# The fifth shipped config. Only the access-log checks apply: its upstreams and
+# locations differ from the compose configs on purpose. An empty extraction
+# has no server block and fails.
+DOC_REL="docs/HTTPS-SETUP.md"
+doc_dir="$(mktemp -d)"
+wrapper_dir=""
+trap 'rm -rf "$doc_dir" ${wrapper_dir:+"$wrapper_dir"}' EXIT
+awk '/sites-available\/triologue << .EOF.$/ { f = 1; next } /^EOF$/ { f = 0 } f' "$ROOT/$DOC_REL" > "$doc_dir/host-nginx.conf"
+rc=0
+out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$doc_dir/host-nginx.conf" "$DOC_REL" "$MIN_UPLOAD_MB" --access-log)" || rc=$?
+[ -z "$out" ] || printf '%s\n' "$out"
+nfail="$(printf '%s\n' "$out" | grep -c '^FAIL:' || true)"
+fails=$((fails + nfail))
+if [ "$rc" -ne 0 ] && [ "$nfail" -eq 0 ]; then
+  fail "$DOC_REL: access-log check exited $rc without a verdict"
+fi
+# A heredoc the extraction no longer finds is an empty file, never a pass.
+: > "$doc_dir/empty.conf"
+rc=0
+out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$doc_dir/empty.conf" empty "$MIN_UPLOAD_MB" --access-log)" || rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^FAIL: empty: no server block' <<< "$out"; then
+  pass "access-log check refuses a config with no server block"
+else
+  fail "access-log check accepted a config with no server block (exit $rc)"
+fi
+
 # ── Known bypasses must be refused ─────────────────────────────────────────
 # Each fixture is a copy of nginx/traefik.conf that nginx accepts but that
 # leaks the token into the access log, loses the body limit for some
@@ -134,18 +171,29 @@ done
 # predicate_takes_plain_proxy, nested_regex_taker_under_noregex_proxy,
 # the files_error_log_*, files_temp_file_size_* and api_temp_file_size ones,
 # nested_predicate_taker_under_noregex_proxy and proxy_nested_in_predicate
-# ones keeps the ^~ of the base config.
+# ones keeps the ^~ of the base config. The access-log fixtures (a server or
+# location without the query-free log, a map that keeps the query, a raw
+# Referer, a second or overwritten map variable also under another case or
+# through a named capture, a log_format that is shadowed, reserved, nested,
+# drops a field, holds a stray $ or splits a variable name over two strings,
+# the log switched off, an include) must print exactly one FAIL line, with
+# their own message. Four of those are not leaks on their own: nginx refuses
+# log_format_nested and log_format_stray_dollar, and neither
+# log_format_dropped_variable nor log_format_builtin_name puts a token in the
+# log. They pin that the lint does not pass them.
 # A refusal counts only when the lint exits 1 and prints a FAIL line (a
 # crash is not a refusal), and the fixture set must not be empty. The
-# fixtures of the error-log directives and the six that exercise the nested
-# and predicate message branches must also
+# fixtures of the error-log directives, the access-log ones and the six that
+# exercise the nested and predicate message branches must also
 # print a FAIL line with a substring of that branch's message, so the branch
 # that fired is pinned and not just the fact that some FAIL fired.
-EXPECTED_REJECT_FIXTURES=30
+EXPECTED_REJECT_FIXTURES=53
 seen=0
 
 # The distinguishing substring each of those fixtures' FAIL line must hold,
 # or 1 when the fixture has no pinned message (exit 1 plus a FAIL is enough).
+# The substrings name nginx variables literally.
+# shellcheck disable=SC2016
 expected_fail_text() {
   case "$1" in
     nested_noregex_under_plain)
@@ -166,6 +214,57 @@ expected_fail_text() {
       printf 'must be 0' ;;
     api_temp_file_size)
       printf "'proxy_max_temp_file_size 0' inside location ^~ /api/ is not on the allow-list" ;;
+    files_access_log_var_path)
+      printf 'contains a variable' ;;
+    server_without_access_log | redirect_server_without_access_log)
+      printf 'server block sets no access_log of its own' ;;
+    location_access_log_bare)
+      printf 'names no log_format' ;;
+    location_access_log_main)
+      printf 'names the format "main"' ;;
+    path_map_keeps_query)
+      printf 'the map for $path_without_query' ;;
+    path_map_from_decoded_uri)
+      printf 'with the source $request_uri' ;;
+    referer_map_keeps_query)
+      printf 'the map for $referer_without_query' ;;
+    raw_referer_in_format)
+      printf 'uses variable(s) $http_referer' ;;
+    map_variable_overwritten | set_case_variant | map_entry_named_capture | if_named_capture)
+      printf 'outside its map' ;;
+    map_defined_twice | map_case_variant_overwrite)
+      printf 'found 2 map(s)' ;;
+    log_format_case_shadow | log_format_split_variable)
+      printf 'uses variable(s) $request,' ;;
+    log_format_reserved_name)
+      printf 'names the format "Main"' ;;
+    log_format_builtin_name)
+      printf 'names the format "COMBINED"' ;;
+    log_format_nested)
+      printf 'is not at http level' ;;
+    log_format_stray_dollar)
+      printf 'has a $ that is neither' ;;
+    log_format_dropped_variable)
+      printf 'drops variable(s) $http_x_forwarded_for' ;;
+    server_access_log_off)
+      printf 'switches the access log off' ;;
+    server_include)
+      printf 'the included file is not read' ;;
+    *) return 1 ;;
+  esac
+}
+
+# The fixtures whose only defect is the access log: one FAIL line, no more.
+sole_reason() {
+  case "$1" in
+    server_without_access_log | redirect_server_without_access_log | \
+      location_access_log_bare | location_access_log_main | path_map_keeps_query | \
+      path_map_from_decoded_uri | referer_map_keeps_query | raw_referer_in_format | \
+      map_variable_overwritten | map_defined_twice | server_access_log_off | \
+      server_include | set_case_variant | map_entry_named_capture | if_named_capture | \
+      map_case_variant_overwrite | log_format_case_shadow | log_format_split_variable | \
+      log_format_reserved_name | log_format_builtin_name | log_format_nested | log_format_stray_dollar | \
+      log_format_dropped_variable) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -178,6 +277,8 @@ for fx in "$ROOT"/scripts/fixtures/nginx-lint-reject/*.conf; do
   out="$(python3 "$ROOT/scripts/nginx-config-lint.py" "$fx" "$name" "$MIN_UPLOAD_MB" 2>&1)" || rc=$?
   if [ "$rc" -ne 1 ] || ! printf '%s\n' "$out" | grep -q '^FAIL:'; then
     fail "fixture $name: the lint did not refuse a config known to leak the token or lose the body limit (exit $rc)"
+  elif sole_reason "$name" && [ "$(printf '%s\n' "$out" | grep -c '^FAIL:')" -ne 1 ]; then
+    fail "fixture $name: refused for more than its own reason: $(printf '%s\n' "$out" | grep '^FAIL:' | tr '\n' '|')"
   elif want="$(expected_fail_text "$name")"; then
     if printf '%s\n' "$out" | grep -qF -- "$want"; then
       pass "fixture $name: refused with its own message"
@@ -259,7 +360,6 @@ done
 # ── nginx -t against a wrapper, when nginx is on PATH ──────────────────────
 if command -v nginx >/dev/null 2>&1; then
   wrapper_dir="$(mktemp -d)"
-  trap 'rm -rf "$wrapper_dir"' EXIT
   for rel in "${CONFIGS[@]}"; do
     printf 'events {}\nhttp {\n    include %s;\n}\n' "$ROOT/$rel" > "$wrapper_dir/nginx-t-wrapper.conf"
     if out="$(nginx -t -c "$wrapper_dir/nginx-t-wrapper.conf" 2>&1)"; then

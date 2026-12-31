@@ -13,8 +13,8 @@ here as they do to nginx. It is not a full nginx parser: inside the two
 /api/ blocks only an allow-list of directives is accepted (the files block
 also takes error_log from level crit and proxy_max_temp_file_size 0), rewrite and
 error_page are refused anywhere in the file, if/return/set/break are refused
-at server level in the server that holds the /api/ blocks, an access_log path
-with a variable is refused, a proxied prefix location must carry ^~ or = at
+at server level in the server that holds the /api/ blocks, a proxied prefix
+location must carry ^~ or = at
 every level of the location tree whose level also holds a regex (~, ~*) or
 predicate ($) location (nginx resolves locations one level at a time and
 tries a regex or predicate before a plain prefix wins, so location ~ \.html$
@@ -33,6 +33,14 @@ location @name are exempt, and a proxy_pass inside an if block of the
 location counts as proxying), and anything it cannot parse fails. Known
 residual: a second server block in the same file (default_server, or an
 /api/ proxy_pass to a port the file itself listens on) is not modelled.
+The access log is checked on the whole file, not per location: every server
+block sets an access_log of its own, every access_log anywhere names a
+log_format of the file that holds neither the query string nor the query of
+the Referer (the two maps of LOG_MAPS, written exactly so), no access_log is
+off or has a variable path, nothing else names the variables of those maps,
+in any spelling of their case, the log_format name is checked ignoring case and
+is not main or combined,
+and include is refused (the included file is not read).
 Every check below is expressed on that tree.
 
 Second mode: nginx-config-lint.py <file> <label> <ignored> --security-headers
@@ -53,21 +61,37 @@ responses nginx generates itself (redirects, 502) are not checked, a second
 server block shares the same rules, and the real response headers are only
 proven by scripts/nginx-behaviour.docker-test.sh for its fixed paths.
 
+Third mode: nginx-config-lint.py <file> <label> <ignored> --access-log runs the
+access-log checks alone, for a config that is not one of the four proxy
+configs as a whole (the host nginx example of docs/HTTPS-SETUP.md).
+
 Prints one "PASS: ..." or "FAIL: ..." line per check; exit 1 if any FAIL.
 """
 import re
 import sys
 
-# The variables the files log_format may use, and must all use: nginx's
-# default "main" format minus the query-carrying part of $request, which the
-# three request-line variables replace. Anything else ($request_uri, $args,
-# $query_string, $is_args, $arg_<name>) can carry the file token; nothing of
-# main may be dropped, because operators grep these lines for those fields.
+# The variables a log_format may use, and must all use: nginx's default "main"
+# format with the request line spelled out, the path and the Referer replaced by
+# the query-free values of LOG_MAPS. Anything else ($request, $request_uri,
+# $uri, $args, $query_string, $is_args, $arg_<name>, $http_referer) can carry
+# the file token or, for $uri, changes with internal redirects; nothing of main
+# may be dropped, because operators grep these lines for those fields.
 ALLOWED_FORMAT_VARS = {
-    "remote_addr", "remote_user", "time_local", "request_method", "uri",
-    "server_protocol", "status", "body_bytes_sent", "http_referer",
-    "http_user_agent", "http_x_forwarded_for",
+    "remote_addr", "remote_user", "time_local", "request_method",
+    "path_without_query", "server_protocol", "status", "body_bytes_sent",
+    "referer_without_query", "http_user_agent", "http_x_forwarded_for",
 }
+# (variable, source, the regex entry, its value). Each map holds exactly this
+# entry and "" -> "-"; with no default a value the regex does not match is
+# logged empty, never as sent. The regex cuts at the first "?" or %3F.
+LOG_MAPS = (
+    ("path_without_query", "$request_uri",
+     r"~*^(?<request_path>.*?)(\?|%3f|$)", "$request_path"),
+    ("referer_without_query", "$http_referer",
+     r"~*^(?<referer_path>.*?)(\?|%3f|$)", "$referer_path"),
+)
+# Format names that exist outside the checked file.
+RESERVED_FORMATS = {"main", "combined"}
 UPLOAD_SOURCE = "server/src/routes/upload.ts"
 SEP = " \t\r\n"
 API_BLOCK_ALLOWED = {
@@ -244,27 +268,59 @@ def proxy_directives(block):
     return out
 
 
-def check_log_format(rel, root, files_block):
-    accesses = files_block.direct("access_log")
-    if not accesses:
-        bad("%s: location ^~ /api/files/ sets no access_log, it keeps the default format with $request" % rel)
-        return
-    if len(accesses) != 1:
-        extra = " ".join([accesses[1].name] + accesses[1].args)
-        bad("%s: location ^~ /api/files/ has %d access_log directives but must have exactly one: nginx logs to every access_log that applies, so the extra directive '%s' (line %d) would log with it too"
-            % (rel, len(accesses), extra, accesses[1].line))
-        return
-    acc = accesses[0]
-    if len(acc.args) < 2 or acc.args[0] == "off" or acc.args[1].startswith(("buffer=", "gzip", "flush=", "if=")):
-        bad("%s: location ^~ /api/files/ has 'access_log %s', which names no log_format (bare or off), so the location logs with the default main format and its query-carrying $request"
-            % (rel, " ".join(acc.args)))
-        return
-    if "$" in acc.args[0]:
-        bad("%s: location ^~ /api/files/ access_log path %s contains a variable: nginx expands it per request (the token can end up in a file name or in an error line on every request)" % (rel, acc.args[0]))
-    fmt = acc.args[1]
-    defs = [d for d in root.walk() if d.name == "log_format" and d.args and d.args[0] == fmt]
+def check_log_maps(rel, root):
+    judged = []
+    for name, source, regex, value in LOG_MAPS:
+        var = "$" + name
+        # nginx lower-cases variable names: a map for $Path_Without_Query sets
+        # this variable too.
+        maps = [d for d in root.walk()
+                if d.name == "map" and [a.lower() for a in d.args[1:]] == [var]]
+        judged.extend(maps)
+        if len(maps) != 1 or maps[0].args[0] != source:
+            bad("%s: %s must be set by exactly one map with the source %s (found %d map(s) for it)"
+                % (rel, var, source, len(maps)))
+            continue
+        entries = sorted((e.name, e.args) for e in maps[0].children)
+        if entries != sorted([("", ["-"]), (regex, [value])]):
+            bad("%s: the map for %s (line %d) must hold exactly \"\" \"-\" and \"%s\" %s, anything else can keep the query string"
+                % (rel, var, maps[0].line, regex, value))
+        else:
+            ok("%s: the map for %s cuts %s at the query" % (rel, var, source))
+    check_log_names(rel, root, judged)
+
+
+def check_log_names(rel, node, judged):
+    """Nothing but the maps judged by check_log_maps and a log_format may name
+    a variable of LOG_MAPS. nginx lower-cases variable names and lets a
+    configuration define or set one through a directive argument (set, geo,
+    split_clients, auth_request_set, the target of a map, ...) or through a
+    named capture in any regex (?<x>, ?P<x>, ?'x'), which can also be the key
+    of an entry in another map. So the name and every argument of every
+    directive and entry are searched, ignoring case, instead of listing the
+    directives that define variables."""
+    for d in node.children:
+        if d in judged or d.name == "log_format":
+            continue
+        words = [d.name] + d.args
+        for name, _, _, _ in LOG_MAPS:
+            if any(name in w.lower() for w in words):
+                bad("%s: line %d: '%s' names %s outside its map and the log_format, it can overwrite the query-free value"
+                    % (rel, d.line, " ".join(words), name))
+        check_log_names(rel, d, judged)
+
+
+def check_log_format(rel, root, fmt):
+    # nginx looks a format up ignoring case and takes the first one, so every
+    # log_format of that name in any spelling is checked.
+    defs = [d for d in root.walk()
+            if d.name == "log_format" and d.args and d.args[0].lower() == fmt.lower()]
     if not defs:
-        bad("%s: location ^~ /api/files/ logs with format \"%s\" which no log_format in %s defines" % (rel, fmt, rel))
+        bad("%s: an access_log names the format \"%s\" which no log_format in %s defines" % (rel, fmt, rel))
+        return
+    if fmt.lower() in RESERVED_FORMATS:
+        bad("%s: an access_log names the format \"%s\": nginx.conf of the image (main) or nginx itself (combined) can hold that name already, and nginx takes the first one, ignoring case"
+            % (rel, fmt))
         return
     nested = [d for d in defs if d not in root.children]
     if nested:
@@ -273,23 +329,67 @@ def check_log_format(rel, root, files_block):
     else:
         ok("%s: log_format %s sits at file top level, outside every block (these files are included inside http {})" % (rel, fmt))
     for d in defs:
-        # nginx joins the format strings without a separator.
-        body = "".join(d.args[1:])
-        found = re.findall(r"\$(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))", body)
+        # nginx reads the variables of each format string on its own:
+        # '$request' '_method' is $request, with its query, and the text
+        # "_method", not $request_method.
+        strings = d.args[1:]
+        found = [m for s in strings
+                 for m in re.findall(r"\$(?:\{([A-Za-z0-9_]+)\}|([A-Za-z0-9_]+))", s)]
         used = {a or b for a, b in found}
-        if body.count("$") != len(found):
+        if sum(s.count("$") for s in strings) != len(found):
             bad("%s: log_format %s has a $ that is neither $name nor ${name} (only those are checked against the allow-list); nginx may still expand it and it could carry the file token" % (rel, fmt))
             continue
         unexpected = sorted(used - ALLOWED_FORMAT_VARS)
         missing = sorted(ALLOWED_FORMAT_VARS - used)
         if unexpected:
-            bad("%s: log_format %s uses variable(s) %s, which is outside the allow-list of main-format variables minus the query and can carry the file token"
+            bad("%s: log_format %s uses variable(s) %s, which is outside the allow-list of query-free main-format variables and can carry the file token"
                 % (rel, fmt, " ".join("$" + v for v in unexpected)))
         elif missing:
             bad("%s: log_format %s drops variable(s) %s of nginx's main format; it must mirror main minus only the query"
                 % (rel, fmt, " ".join("$" + v for v in missing)))
         else:
-            ok("%s: location ^~ /api/files/ logs with format %s, exactly the main format minus the query" % (rel, fmt))
+            ok("%s: log_format %s is exactly the main format minus the query" % (rel, fmt))
+
+
+def check_access_logs(rel, root):
+    """No access log line may carry a query string, whichever server block or
+    location writes it."""
+    check_log_maps(rel, root)
+    for d in root.walk():
+        if d.name == "include":
+            bad("%s: line %d: '%s' is refused: the included file is not read and could add an access_log that keeps the query, or a server block without the query-free one"
+                % (rel, d.line, " ".join([d.name] + d.args)))
+    # nginx picks the server, and with it the access_log, also for a request it
+    # rejects before location matching, so each server block needs its own.
+    servers = [d for d in root.walk() if d.name == "server" and d.is_block]
+    if not servers:
+        bad("%s: no server block, so nothing sets the query-free access log" % rel)
+    for srv in servers:
+        if not srv.direct("access_log"):
+            bad("%s: line %d: server block sets no access_log of its own, so it logs with the default format of nginx.conf, query string and Referer as sent"
+                % (rel, srv.line))
+    accesses = root.deep("access_log")
+    offs = [d for d in accesses if d.args[:1] == ["off"]]
+    if offs:
+        bad("%s: switches the access log off (line %d)" % (rel, offs[0].line))
+    else:
+        ok("%s: access log stays on" % rel)
+    formats = []
+    for acc in accesses:
+        if acc.args[:1] == ["off"]:
+            continue
+        spelled = " ".join([acc.name] + acc.args)
+        if len(acc.args) < 2 or acc.args[1].startswith(("buffer=", "gzip", "flush=", "if=")):
+            bad("%s: line %d: '%s' names no log_format, so it logs with the default format and its query-carrying $request"
+                % (rel, acc.line, spelled))
+            continue
+        if "$" in acc.args[0]:
+            bad("%s: line %d: access_log path %s contains a variable: nginx expands it per request (the token can end up in a file name or in an error line on every request)"
+                % (rel, acc.line, acc.args[0]))
+        if acc.args[1] not in formats:
+            formats.append(acc.args[1])
+    for fmt in formats:
+        check_log_format(rel, root, fmt)
 
 
 def split_pass(value):
@@ -342,6 +442,9 @@ def location_proxies(loc):
 
 
 def check(rel, root, min_mb):
+    # The access log first: it must not depend on the /api/ blocks being there.
+    check_access_logs(rel, root)
+
     locs = [d for d in root.walk() if d.name == "location" and d.is_block]
     api, files = [], []
     for loc in locs:
@@ -352,11 +455,11 @@ def check(rel, root, min_mb):
         elif any("/api" in a.lower() for a in loc.args):
             hdr = " ".join(loc.args)
             if loc.args == ["/api/files/"]:
-                bad("%s: line %d: location /api/files/ uses the plain prefix form; a regex location (location ~ \\.html$) would take /api/files/x.html, serve it as the SPA page and log the token, so the block must be written \"location ^~ /api/files/\"" % (rel, loc.line))
+                bad("%s: line %d: location /api/files/ uses the plain prefix form; a regex location (location ~ \\.html$) would take /api/files/x.html and serve it as the SPA page, without the error_log setting that keeps the token out of the error log, so the block must be written \"location ^~ /api/files/\"" % (rel, loc.line))
             elif loc.args == ["/api/"]:
                 bad("%s: line %d: location /api/ uses the plain prefix form; a regex location (location ~ \\.html$) beats a plain prefix and can take an /api/ path, so the block must be written \"location ^~ /api/\"" % (rel, loc.line))
             else:
-                bad("%s: line %d: location %s is an /api/ location other than the two canonical ones (^~ /api/, ^~ /api/files/); it can take a request away from them and bypass the body limit or the query-free log" % (rel, loc.line, hdr))
+                bad("%s: line %d: location %s is an /api/ location other than the two canonical ones (^~ /api/, ^~ /api/files/); it can take a request away from them and bypass the body limit or the files location's error_log" % (rel, loc.line, hdr))
     if len(api) != 1:
         bad("%s: %s location ^~ /api/ block (found %d); every config in this list proxies /api/, so exactly one must exist in the ^~ form (a missing block fails, it does not skip)"
             % (rel, "no" if not api else "more than one", len(api)))
@@ -367,7 +470,7 @@ def check(rel, root, min_mb):
     # location or if applies only to the requests it matches, an include hides
     # what it adds, and rewrite, try_files, error_page or return move a
     # request to another location that has neither the body limit nor the
-    # query-free log (set is refused only because it is not listed). An
+    # files location's error_log (set is refused only because it is not listed). An
     # allow-list closes that class; a deny-list cannot.
     for blk in [api_block] + files:
         for d in blk.walk():
@@ -382,7 +485,7 @@ def check(rel, root, min_mb):
                         % (rel, d.line, " ".join([d.name] + d.args)))
                 continue
             if d.name not in API_BLOCK_ALLOWED or d.is_block:
-                bad("%s: line %d: '%s' inside location %s is not on the allow-list of the /api/ blocks (%s); anything else can route a request around the body limit or the query-free log"
+                bad("%s: line %d: '%s' inside location %s is not on the allow-list of the /api/ blocks (%s); anything else can route a request around the body limit or the files location's error_log"
                     % (rel, d.line, " ".join([d.name] + d.args), " ".join(blk.args), ", ".join(sorted(API_BLOCK_ALLOWED))))
     # Server-level and http-level directives that rewrite or answer a request
     # before or instead of location matching, or redirect it internally on an
@@ -390,15 +493,15 @@ def check(rel, root, min_mb):
     # in the whole file (none of the configs needs them).
     for d in root.walk():
         if d.name in FILE_REFUSED:
-            bad("%s: line %d: '%s' is refused anywhere in these configs: it can move an /api/ request into a location with the 1 MB default body limit or the default log format, which logs the token"
+            bad("%s: line %d: '%s' is refused anywhere in these configs: it can move an /api/ request into a location with the 1 MB default body limit or without the error_log that keeps the token out of the error log"
                 % (rel, d.line, " ".join([d.name] + d.args)))
     # In the server that holds the /api/ blocks, server-level if and return
-    # answer before location matching, in the default log format.
+    # answer before location matching.
     for srv in [d for d in root.walk() if d.name == "server" and d.is_block]:
         if any(x is api_block for x in srv.walk()):
             for d in srv.children:
                 if d.name in SERVER_REFUSED:
-                    bad("%s: line %d: server-level '%s' in the server that holds location ^~ /api/; it answers before location matching, logs the token in the default format and refuses uploads"
+                    bad("%s: line %d: server-level '%s' in the server that holds location ^~ /api/; it answers before location matching, without the body limit and the files location's error_log"
                         % (rel, d.line, " ".join([d.name] + d.args)))
 
     # A: body limit inside location ^~ /api/
@@ -422,13 +525,12 @@ def check(rel, root, min_mb):
     else:
         bad("%s: no comment inside location ^~ /api/ naming %s (MAX_FILE_SIZE)" % (rel, UPLOAD_SOURCE))
 
-    # B: the files route is logged without the query string
+    # B: the files route has its own location
     if len(files) != 1:
-        bad("%s: %s location ^~ /api/files/ block (found %d), the ?ft= file token query would be logged in the clear"
+        bad("%s: %s location ^~ /api/files/ block (found %d), the error log would write the request line with the ?ft= file token"
             % (rel, "no" if not files else "more than one", len(files)))
     else:
         fb = files[0]
-        check_log_format(rel, root, fb)
         ar = fb.direct("absolute_redirect")
         if len(ar) == 1 and ar[0].args == ["off"]:
             ok("%s: location ^~ /api/files/ sets absolute_redirect off, a redirect built here stays relative and cannot carry the token in an absolute http:// URL" % rel)
@@ -465,12 +567,6 @@ def check(rel, root, min_mb):
             bad("%s: location ^~ /api/files/ is missing \"%s\", which location ^~ /api/ sets" % (rel, m))
         if not missing:
             ok("%s: location ^~ /api/files/ repeats every proxy_set_header and proxy_*_timeout of location ^~ /api/ (Upgrade and Connection excepted)" % rel)
-
-    offs = [d for d in root.deep("access_log") if d.args and d.args[0] == "off"]
-    if offs:
-        bad("%s: switches the access log off (line %d)" % (rel, offs[0].line))
-    else:
-        ok("%s: access log stays on" % rel)
 
     # D: a proxied prefix location must carry ^~ or = at every level of the
     # location tree whose level also holds a regex (~ or ~*) or predicate ($)
@@ -659,7 +755,11 @@ def check_security_headers(rel, root):
 
 
 def main():
-    if len(sys.argv) == 5 and sys.argv[4] == "--security-headers":
+    modes = {
+        "--security-headers": check_security_headers,
+        "--access-log": check_access_logs,
+    }
+    if len(sys.argv) == 5 and sys.argv[4] in modes:
         path, rel = sys.argv[1], sys.argv[2]
         try:
             with open(path, encoding="latin-1") as fh:
@@ -667,10 +767,10 @@ def main():
         except ParseError as e:
             bad("%s: cannot parse as nginx syntax: %s" % (rel, e))
             return 1
-        check_security_headers(rel, root)
+        modes[sys.argv[4]](rel, root)
         return 1 if fails else 0
     if len(sys.argv) != 4:
-        print("usage: nginx-config-lint.py <file> <label> <min-upload-mb> | <file> <label> <ignored> --security-headers", file=sys.stderr)
+        print("usage: nginx-config-lint.py <file> <label> <min-upload-mb> | <file> <label> <ignored> --security-headers|--access-log", file=sys.stderr)
         return 2
     path, rel, min_mb = sys.argv[1], sys.argv[2], int(sys.argv[3])
     try:
