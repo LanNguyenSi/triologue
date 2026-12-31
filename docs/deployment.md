@@ -526,27 +526,43 @@ compose build in `pre_update`, because that hook runs on the old tree.
 The nginx proxy configs (`client/nginx.conf`, `client/nginx.default.conf`,
 `nginx/traefik.conf`, `nginx/dev.conf`) are checked structurally by
 `scripts/nginx-configs.test.sh` and at runtime, in a real nginx, by
-`scripts/nginx-behaviour.docker-test.sh` (upload limit, file-token
-logging and security headers, and the unprivileged runtime); CI runs both.
+`scripts/nginx-behaviour.docker-test.sh` (upload limit, query-free access log,
+file-token handling in the error log, security headers, and the unprivileged
+runtime); CI runs both. Both also cover the access log of the host nginx example
+in `docs/HTTPS-SETUP.md`.
 
-In each of them `location /api/files/` keeps the file token out of the
-container log: the access log drops the query, a response is never spooled to
-a temporary file (`proxy_max_temp_file_size 0`, which would log a warning),
-and the error log takes only level `crit` and above there. What is lost: the
-reason of an upstream error on a file request (api down, timeout, closed
-connection) is not logged. The access log still shows the failed request with
-its status, and `make logs-api` shows what the api itself logged. Without the
-temporary file nginx also holds the connection to the api while a slow client
-downloads, so an api restart during that time cuts the download short (the
-access log still says 200).
+No access line of these configs, or of that example, carries a query string,
+neither of the request nor of the `Referer`: every server block, redirects
+included, logs with the format `without_query`, which cuts the request URI and
+the `Referer` at the first `?` or `%3F`. The path is logged as the client sent
+it (not URL-decoded), so a deep link of the client keeps its own path instead
+of `/index.html`. nginx also logs this way a request it rejects early: a header
+too large (400, over HTTP/2 status 000), a bad `Host` (400), a URI too long
+(414, without method and path), `TRACE` (405) and a client that leaves in the
+middle of the header (400). The behaviour test shows none of these writing an
+error line at the image's default level. A token written into the path itself
+(`;ft=`) is part of the path and is logged.
 
-The query can still reach the container log in these cases: a line of level
-`crit`, `alert` or `emerg` carries the whole request line (for example too few
-`worker_connections`); a request nginx answers before it picks a location
-(`TRACE`, a missing `Host` header, a request line or header it cannot accept)
-is logged by the default format; a `Referer` that holds a file URL is logged
-as sent; and a path that is not spelled `/api/files/` (`/api/Files/`, `%3Fft=`)
-does not get the file location.
+In each config `location /api/files/` also keeps the file token out of the
+error log: a response is never spooled to a temporary file
+(`proxy_max_temp_file_size 0`, which would log a warning), and the error log
+takes only level `crit` and above there. What is lost: the reason of an
+upstream error on a file request (api down, timeout, closed connection) is not
+logged. The access log still shows the failed request with its status, and
+`make logs-api` shows what the api itself logged. Without the temporary file
+nginx also holds the connection to the api while a slow client downloads, so an
+api restart during that time cuts the download short (the access log still says
+200).
+
+A query can still reach the container log through the error log, whose line
+format cannot be set. A line of level `crit`, `alert` or `emerg` carries the
+whole request line (for example too few `worker_connections`). A `warn` or
+`error` line of any other request carries the request line and the `Referer` as
+sent, also when the `Referer` holds a file URL: an upstream that does not
+answer, a response buffered to a temporary file, a body over the limit, a
+missing file under `/assets/`. A path that is not spelled `/api/files/`
+(`/api/Files/`) gets `location ^~ /api/` and its error log. A host that runs its
+own nginx config keeps its own log format.
 
 ## Backups
 
